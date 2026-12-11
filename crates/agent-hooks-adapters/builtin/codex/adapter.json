@@ -225,7 +225,7 @@
             "hookSpecificOutput": {
               "hookEventName": "{event}",
               "permissionDecision": "deny",
-              "permissionDecisionReason": "{reason}"
+              "permissionDecisionReason": "{reason?}"
             }
           }
         },

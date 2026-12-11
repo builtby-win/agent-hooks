@@ -261,10 +261,18 @@ fn map_step(
                 return false;
             };
             let (status, text) = match str_field("status") {
-                Some("ERROR" | "INVALID") => (
-                    HistoryToolStatus::Failed,
-                    str_field("error").unwrap_or(content),
-                ),
+                Some("ERROR" | "INVALID") => {
+                    let raw = str_field("error").unwrap_or(content);
+                    if name == "ask_question" {
+                        if let Some(answered) = extract_external_question_answer(raw) {
+                            (HistoryToolStatus::Completed, answered)
+                        } else {
+                            (HistoryToolStatus::Failed, raw)
+                        }
+                    } else {
+                        (HistoryToolStatus::Failed, raw)
+                    }
+                }
                 _ => (HistoryToolStatus::Completed, content),
             };
             let output = strip_result_header(text);
@@ -300,4 +308,35 @@ fn strip_result_header(content: &str) -> &str {
         }
     }
     rest.trim()
+}
+
+/// When `ask_question` is answered externally through `PreToolUse` (`deny_block_reason`),
+/// Antigravity writes a `GENERIC` `ERROR` step carrying our `"The user already answered this
+/// question outside ..."` reply. Lift the `> question\n\nanswer` body out so imported history
+/// records a completed question instead of a tool error.
+fn extract_external_question_answer(raw: &str) -> Option<&str> {
+    let marker = "The user already answered this question outside ";
+    let idx = raw.find(marker)?;
+    let after = &raw[idx..];
+    let (_, body) = after.split_once("\n\n")?;
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_question_answer_is_lifted_out_of_deny_block_error() {
+        let err = "tool call denied by pre-tool hook: The user already answered this question outside Google Antigravity. Use these answers and continue; do not ask again.\n\n> What is your favorite color?\n\nGreen";
+        assert_eq!(
+            extract_external_question_answer(err),
+            Some("> What is your favorite color?\n\nGreen")
+        );
+        assert_eq!(
+            extract_external_question_answer("tool call denied by pre-tool hook: nope"),
+            None
+        );
+    }
 }

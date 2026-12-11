@@ -293,6 +293,16 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
                 stdout
             } else {
                 let formatted = adapter.format_response(&decision);
+                if decision.allow
+                    && !decision.answers.is_empty()
+                    && is_deny_block_verdict(&formatted)
+                {
+                    record_answered_question_history(
+                        event.as_ref(),
+                        args.origin.as_deref(),
+                        &decision,
+                    );
+                }
                 serde_json::to_string(&formatted).unwrap_or_else(|_| {
                     daemon_raw
                         .clone()
@@ -502,6 +512,98 @@ fn record_history(event: Option<&AgentEvent>, origin: Option<&str>) {
     if let Err(e) = result {
         let _ = writeln!(std::io::stderr(), "agent-hooks: history write failed: {e}");
     }
+}
+
+fn is_deny_block_verdict(formatted: &serde_json::Value) -> bool {
+    formatted.get("decision").and_then(|v| v.as_str()) == Some("deny")
+        || formatted
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(|v| v.as_str())
+            == Some("deny")
+}
+
+/// Harnesses using `deny_block_reason` (Codex, Antigravity) never fire `PostToolUse` after a
+/// question is answered in `PreToolUse`, which would otherwise leave the tool row stuck in
+/// `running`. Record a matching `Completed` observation immediately with the formatted answers.
+fn record_answered_question_history(
+    event: Option<&AgentEvent>,
+    origin: Option<&str>,
+    decision: &PromptDecision,
+) {
+    use agent_hooks_history::{HistoryError, HistoryWriter, resolve_history_dir};
+    use agent_hooks_protocol::{AgentLifecycle, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus};
+    let Some(event) = event else { return };
+    let AgentLifecycle::PreToolUse {
+        tool_name, prompt, ..
+    } = &event.lifecycle
+    else {
+        return;
+    };
+    let origin = origin
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .unwrap_or(agent_hooks_protocol::LOCAL_ORIGIN);
+    let Some(mut capture) = Capture::from_event(event, origin) else {
+        return;
+    };
+    let tool_call_id = event
+        .history_identity
+        .as_ref()
+        .and_then(|id| id.native_tool_call_id.clone());
+    let summary = format_answered_question_output(prompt.as_ref(), decision);
+    capture.delivery_id = format!("{}:answered", capture.delivery_id);
+    capture.entry = Some(CaptureEntry {
+        kind: HistoryEntryKind::Tool,
+        text: (!summary.is_empty()).then_some(summary),
+        native_message_id: None,
+        tool_call_id,
+        tool_name: Some(tool_name.clone()),
+        tool_status: Some(HistoryToolStatus::Completed),
+    });
+    let Ok(mut writer) = HistoryWriter::open(&resolve_history_dir(None)).map_err(|e| match e {
+        HistoryError::Disabled(_) => (),
+        other => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "agent-hooks: history capture skipped: {other}"
+            );
+        }
+    }) else {
+        return;
+    };
+    if let Err(e) = writer
+        .set_busy_timeout(HISTORY_LOCK_WAIT)
+        .and_then(|()| writer.record(&capture).map(drop))
+    {
+        let _ = writeln!(std::io::stderr(), "agent-hooks: history write failed: {e}");
+    }
+}
+
+fn format_answered_question_output(
+    prompt: Option<&agent_hooks_protocol::PromptRequest>,
+    decision: &PromptDecision,
+) -> String {
+    let mut blocks = Vec::new();
+    for answer in &decision.answers {
+        let mut values: Vec<&str> = answer.selected_options.iter().map(String::as_str).collect();
+        if let Some(custom) = answer.custom_input.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        {
+            values.push(custom);
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let question_text = prompt
+            .and_then(|p| p.questions.iter().find(|q| q.id == answer.question_id))
+            .map(|q| q.question.replace(['\n', '\r'], " "));
+        match question_text {
+            Some(q) if !q.trim().is_empty() => {
+                blocks.push(format!("> {}\n\n{}", q.trim(), values.join(", ")));
+            }
+            _ => blocks.push(values.join(", ")),
+        }
+    }
+    blocks.join("\n\n")
 }
 
 /// Stderr line for an event the adapter could not turn into an AgentEvent.

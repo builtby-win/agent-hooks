@@ -35,7 +35,10 @@
             "command": "agent-hooks hook antigravity --event {event}",
             "timeout": 30
           },
-          "dedupe": "command_subset"
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600}
+          }
         }
       ],
       "events": {
@@ -93,6 +96,7 @@
       },
       "response": {
         "mode": "json",
+        "question_answer_strategy": "deny_block_reason",
         "gate": {
           "allow": {"decision": "allow"},
           "deny": {"decision": "deny", "reason": "{reason?}"},
@@ -106,6 +110,7 @@
         }
       },
       "ignore_cwd_patterns": [".gemini"],
+      "ask_tools": ["ask_question"],
       "unavailable": ["SessionEnd", "PermissionRequest", "Notification", "SubagentStart", "SubagentStop"]
     }
   }

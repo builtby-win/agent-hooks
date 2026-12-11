@@ -874,20 +874,25 @@ fn event_entry_shape(
 /// prescribes. Command-only matching is not enough: a same-command entry in
 /// the wrong shape would otherwise pin the malformed config forever, since
 /// dedupe short-circuits before stale removal can rewrite it.
-fn has_entry_in_shape(entries: &[serde_json::Value], command: &str, shape: EntryShape) -> bool {
+fn handler_matches(got: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    match expected.as_object() {
+        Some(want) => want.iter().all(|(k, v)| got.get(k) == Some(v)),
+        None => got == expected,
+    }
+}
+
+fn has_entry_in_shape(
+    entries: &[serde_json::Value],
+    handler: &serde_json::Value,
+    command: &str,
+    shape: EntryShape,
+) -> bool {
     entries.iter().any(|entry| match shape {
-        EntryShape::Flat => {
-            entry.get("hooks").is_none()
-                && entry.get("command").and_then(|c| c.as_str()) == Some(command)
-        }
+        EntryShape::Flat => entry.get("hooks").is_none() && handler_matches(entry, handler),
         EntryShape::MatcherGroup | EntryShape::Named => entry
             .get("hooks")
             .and_then(|h| h.as_array())
-            .is_some_and(|hooks| {
-                hooks
-                    .iter()
-                    .any(|h| h.get("command").and_then(|c| c.as_str()) == Some(command))
-            }),
+            .is_some_and(|hooks| hooks.iter().any(|h| handler_matches(h, handler))),
         EntryShape::Command => entry.as_str() == Some(command),
     })
 }
@@ -1018,10 +1023,10 @@ fn op_json_hooks(
         let handler = render_entry(entry, entry_overrides.get(host_event), host_event, &command);
         let event_shape = event_entry_shape(manifest, version, entry_shape, host_event);
         let wrapped = match event_shape {
-            EntryShape::Flat => handler,
+            EntryShape::Flat => handler.clone(),
             EntryShape::MatcherGroup | EntryShape::Named => serde_json::json!({
                 "matcher": "*",
-                "hooks": [handler]
+                "hooks": [handler.clone()]
             }),
             EntryShape::Command => {
                 anyhow::bail!("entry_shape \"command\" is only supported by toml_hooks")
@@ -1060,7 +1065,7 @@ fn op_json_hooks(
             // a wrong shape (e.g. matcher-wrapped lifecycle hooks the host's
             // parser rejects wholesale) must not short-circuit —
             // remove_stale_ours prunes it so the reinstall rewrites it.
-            if has_entry_in_shape(vec, &command, event_shape) {
+            if has_entry_in_shape(vec, &handler, &command, event_shape) {
                 return Ok(false);
             }
             remove_stale_ours(vec, &manifest.id, &manifest.aliases);
@@ -3350,10 +3355,10 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             )
         };
 
-        // PreToolUse is already in shape; the four lifecycle events and
-        // PostToolUse get written.
+        // PreToolUse upgrades its timeout from 30 -> 600, and the four
+        // lifecycle events plus PostToolUse get written.
         let (added, _) = run(&manifest).expect("heal");
-        assert_eq!(added, 5);
+        assert_eq!(added, 6);
 
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&target).expect("read")).expect("json");
@@ -3375,6 +3380,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             ptu[1]["hooks"][0]["command"],
             serde_json::json!(ours("PreToolUse"))
         );
+        assert_eq!(ptu[1]["hooks"][0]["timeout"], serde_json::json!(600));
         assert_eq!(
             bundle["PostToolUse"]
                 .as_array()

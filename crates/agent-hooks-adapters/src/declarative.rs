@@ -1021,7 +1021,7 @@ fn lift_questions(value: &serde_json::Value, keys: &LiftKeys<'_>) -> Vec<PromptQ
                 });
             }
         }
-        let multi = ["multi", "multiple", "multiSelect"]
+        let multi = ["multi", "multiple", "multiSelect", "is_multi_select"]
             .iter()
             .any(|k| obj_get(map, k).and_then(coerce_bool).unwrap_or(false));
         let recommended = first_usize(map, &["recommended", "suggested"]);
@@ -1300,13 +1300,15 @@ fn claude_updated_input(
     Ok(serde_json::json!({ "questions": items, "answers": answer_map }))
 }
 
-/// Codex answer-by-block text. Mirrors Codex's own answered-question fragment
+/// Answer-by-block text for harnesses without an in-band answer channel
+/// (Codex, Google Antigravity). Mirrors Codex's own answered-question fragment
 /// (`> question\n\nanswer`) so the model reads it like a native reply.
 ///
-/// Prose, not a native answer channel: Codex has no in-band reply, so the
-/// answers travel as the deny reason. Replies follow request order and are
-/// matched by id only; `decision` must already be resolved.
-fn codex_answer_reason(
+/// Prose, not a native answer channel: the answers travel as the PreToolUse
+/// deny reason. Replies follow request order and are matched by id only;
+/// `decision` must already be resolved.
+fn deny_block_answer_reason(
+    host_display_name: &str,
     questions: &[PromptQuestion],
     decision: &agent_hooks_protocol::PromptDecision,
 ) -> String {
@@ -1327,7 +1329,7 @@ fn codex_answer_reason(
         })
         .collect();
     format!(
-        "The user already answered this question outside Codex. Use these answers and continue; do not ask again.\n\n{}",
+        "The user already answered this question outside {host_display_name}. Use these answers and continue; do not ask again.\n\n{}",
         replies.join("\n\n")
     )
 }
@@ -2611,31 +2613,56 @@ impl HarnessAdapter for DeclarativeAdapter {
                 {
                     // Harness has no in-band answer channel: `updatedInput` only
                     // re-parses the tool's own args. A block reason is handed to the model as the
-                    // tool result, so answers travel there. Allow without
-                    // answers = let host's own question UI run untouched.
+                    // tool result, so answers travel there through the adapter's deny template.
+                    // Allow without answers = let host's own question UI run untouched.
+                    let gate = override_gate.or(vs.response.gate.as_ref());
                     return if !decision.answers.is_empty() {
-                        serde_json::json!({
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "permissionDecision": "deny",
-                                "permissionDecisionReason": codex_answer_reason(
-                                    &st.questions,
-                                    decision,
-                                ),
-                            }
-                        })
+                        let ans_reason = deny_block_answer_reason(
+                            &self.manifest.display_name,
+                            &st.questions,
+                            decision,
+                        );
+                        if let Some(g) = gate {
+                            render_template_value(
+                                &g.deny,
+                                &ans_reason,
+                                &event_name,
+                                &answers,
+                                &groups,
+                                &structured,
+                                "deny",
+                            )
+                        } else {
+                            serde_json::json!({"decision": "deny", "reason": ans_reason})
+                        }
                     } else if decision.allow {
-                        serde_json::json!({})
+                        if let Some(g) = gate {
+                            render_template_value(
+                                &g.allow,
+                                &reason,
+                                &event_name,
+                                &answers,
+                                &groups,
+                                &structured,
+                                "allow",
+                            )
+                        } else {
+                            serde_json::json!({"decision": "allow"})
+                        }
+                    } else if let Some(g) = gate {
+                        render_template_value(
+                            &g.deny,
+                            &reason,
+                            &event_name,
+                            &answers,
+                            &groups,
+                            &structured,
+                            "deny",
+                        )
                     } else {
-                        let mut out = serde_json::json!({
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "permissionDecision": "deny",
-                            }
-                        });
+                        let mut out = serde_json::json!({"decision": "deny"});
                         if !reason.is_empty() {
-                            out["hookSpecificOutput"]["permissionDecisionReason"] =
-                                serde_json::Value::String(reason);
+                            out["reason"] = serde_json::Value::String(reason);
                         }
                         out
                     };

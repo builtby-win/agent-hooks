@@ -673,19 +673,70 @@ fn manifest_antigravity_renders_ask_natively() {
 }
 
 #[test]
-fn manifest_antigravity_declares_no_ask_tools() {
-    // Antigravity's hooks gate whether a call proceeds; per its docs they
-    // "do not supply user answers" and cannot inject a selected option back
-    // into the tool. So `ask_question` must NOT be lifted as an answerable
-    // question — holding one would stall the agent on a prompt no decider
-    // can actually answer.
-    let manifest = AdapterManifest::parse(BUILTIN_MANIFEST).expect("builtin manifest parses");
-    let vs = manifest.get_version("v1").expect("v1");
-    assert!(
-        vs.ask_tools.is_empty(),
-        "antigravity cannot deliver answers, so it declares no ask_tools; got {:?}",
-        vs.ask_tools
+fn manifest_antigravity_ask_question_rides_deny_block_reason_and_defers_to_allow() {
+    use agent_hooks_protocol::{PromptAnswer, PromptDecision, PromptKind};
+
+    let adapter = load_adapter();
+    let input = make_input(
+        "PreToolUse",
+        r#"{
+            "conversationId": "ag-ask-1",
+            "toolCall": {
+                "id": "call_q1",
+                "name": "ask_question",
+                "args": {
+                    "questions": [
+                        {
+                            "question": "Which platforms?",
+                            "options": ["macOS", "iOS", "Web"],
+                            "is_multi_select": true
+                        },
+                        {
+                            "question": "Where should I edit?",
+                            "options": ["main", "worktree"],
+                            "is_multi_select": false
+                        }
+                    ]
+                }
+            }
+        }"#,
     );
+    let event = adapter.parse_event(&input).expect("parse PreToolUse(ask_question)");
+    assert_eq!(event.status, NormalizedStatus::WaitingForInput);
+    let request = event.prompt_request().expect("ask_question lifts as PromptRequest");
+    assert_eq!(request.kind, PromptKind::Question);
+    assert_eq!(request.questions.len(), 2);
+    assert!(request.questions[0].multiple, "is_multi_select=true must lift");
+    assert!(!request.questions[1].multiple);
+    assert_eq!(request.questions[0].options.len(), 3);
+
+    let answered = adapter.format_response(&PromptDecision {
+        allow: true,
+        answers: vec![
+            PromptAnswer {
+                question_id: request.questions[0].id.clone(),
+                selected_options: vec!["macOS".into(), "iOS".into()],
+                custom_input: None,
+            },
+            PromptAnswer {
+                question_id: request.questions[1].id.clone(),
+                selected_options: Vec::new(),
+                custom_input: Some("custom-worktree".into()),
+            },
+        ],
+        ..PromptDecision::allow()
+    });
+    assert_eq!(
+        answered,
+        serde_json::json!({
+            "decision": "deny",
+            "reason": "The user already answered this question outside Google Antigravity. Use these answers and continue; do not ask again.\n\n> Which platforms?\n\nmacOS, iOS\n\n> Where should I edit?\n\ncustom-worktree"
+        })
+    );
+
+    // Deferring (e.g. when the user focuses Antigravity's terminal) lets the native TUI picker run.
+    let deferred = adapter.format_response(&PromptDecision::defer());
+    assert_eq!(deferred, serde_json::json!({"decision": "allow"}));
 }
 
 // ---------------------------------------------------------------------------

@@ -9,3 +9,4 @@ pub(crate) mod copilot;
 pub(crate) mod kiro;
 pub(crate) mod amp;
 pub(crate) mod muse;
+pub(crate) mod fx;

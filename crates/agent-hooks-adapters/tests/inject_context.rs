@@ -55,6 +55,11 @@ fn claude_family_injects_on_session_start_and_prompt_submit() {
             include_str!("../builtin/qoder/adapter.json"),
             "qoder",
         ),
+        (
+            "fx",
+            include_str!("../builtin/fx/adapter.json"),
+            "fx",
+        ),
     ];
     for (name, manifest, hint) in cases {
         let a = adapter(manifest);

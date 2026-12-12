@@ -65,6 +65,7 @@ pub(crate) fn builtin(adapter_id: &str) -> Option<Box<dyn TranscriptImporter>> {
         "kiro" => Some(Box::new(crate::importers::kiro::KiroImporter)),
         "amp" => Some(Box::new(crate::importers::amp::AmpImporter)),
         "muse" => Some(Box::new(crate::importers::muse::MuseImporter)),
+        "fx" => Some(Box::new(crate::importers::fx::FxImporter)),
         _ => None,
     }
 }

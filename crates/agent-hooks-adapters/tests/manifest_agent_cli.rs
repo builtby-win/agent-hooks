@@ -90,6 +90,7 @@ fn builtin_agent_cli_specs_all_validate() {
         "pi",
         "opencode",
         "muse",
+        "fx",
     ] {
         assert!(ids.iter().any(|i| i == want), "{want} missing from {ids:?}");
     }

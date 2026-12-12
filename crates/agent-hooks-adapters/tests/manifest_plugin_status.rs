@@ -511,6 +511,12 @@ fn hermes_status_table() {
             "SessionStart",
             Idle,
         ),
+        (
+            "on_session_finalize",
+            r#"{"session_id":"h1"}"#,
+            "SessionEnd",
+            Closed,
+        ),
     ];
     for (event, payload, lifecycle, status) in cases {
         let ev = parse(&a, "hermes", event, payload);
@@ -566,6 +572,11 @@ fn hermes_installs_python_plugin() {
             assets,
             managed_marker,
             ..
+        }, InstallOp::RunCommand {
+            command,
+            optional,
+            undo,
+            ..
         }] => {
             assert_eq!(stage_dir, "~/.hermes/plugins/agent-hooks");
             // A `//` marker would be a Python syntax error.
@@ -575,7 +586,10 @@ fn hermes_installs_python_plugin() {
             let init = agent_hooks_adapters::embedded_asset("hermes", "__init__.py").unwrap();
             assert!(init.contains("def register(ctx):"));
             assert!(init.contains("INSTALL_BIN = \"__AGENT_HOOKS_BIN__\""));
+            assert_eq!(command, "hermes plugins enable agent-hooks");
+            assert!(*optional);
+            assert_eq!(undo.as_deref(), Some("hermes plugins disable agent-hooks"));
         }
-        other => panic!("expected one stage_assets op, got {other:?}"),
+        other => panic!("expected stage_assets + run_command ops, got {other:?}"),
     }
 }

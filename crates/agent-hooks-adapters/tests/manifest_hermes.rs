@@ -106,12 +106,16 @@ fn hermes_manifest_observe_events_and_registry_pickup() {
     let adapter = load_adapter();
 
     // SessionStart -> SessionStart (observe => {} regardless of decision)
-    let input = make_input("SessionStart", r#"{"session_id": "sess-3"}"#);
+    let input = make_input("SessionStart", r#"{"session_id": "sess-3", "cwd": "/work/app"}"#);
     let event = adapter.parse_event(&input).expect("parse SessionStart");
     assert!(matches!(
         event.lifecycle,
         AgentLifecycle::SessionStart { .. }
     ));
+    assert_eq!(
+        event.context.cwd.as_deref(),
+        Some(std::path::Path::new("/work/app"))
+    );
     let v = adapter.format_response(&agent_hooks_protocol::PromptDecision::allow());
     assert_eq!(v, serde_json::json!({}));
 

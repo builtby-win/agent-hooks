@@ -138,19 +138,23 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
     if let Some(msg) = parse_failure_warning(parsed.as_ref(), args.event.as_deref()) {
         let _ = writeln!(std::io::stderr(), "{msg}");
     }
-    let event = parsed.and_then(|r| r.ok());
+    let mut event = parsed.and_then(|r| r.ok());
 
     // The project tier belongs to the session's project, which the payload
     // names; the shim's own cwd is only that project when the harness spawns
-    // it from there (OpenCode's shared service does not). Reload from the
-    // event's cwd when it points elsewhere.
-    if let Some(root) = event
-        .as_ref()
-        .and_then(|e| e.context.cwd.as_deref())
-        .filter(|root| !same_dir(root, std::env::current_dir().ok().as_deref()))
-    {
-        (merged_cfg, cfg_warnings) =
-            super::user_hooks::load_merged(&mut Default::default(), Some(root));
+    // it from there (OpenCode's shared service and Hermes's gateway do not).
+    // Reload from the event's cwd and recompute git_worktree when it points elsewhere.
+    if let Some(ev) = event.as_mut() {
+        if let Some(root) = ev
+            .context
+            .cwd
+            .as_deref()
+            .filter(|root| !same_dir(root, std::env::current_dir().ok().as_deref()))
+        {
+            ev.context.git_worktree = find_git_root(root).or_else(|| Some(root.to_path_buf()));
+            (merged_cfg, cfg_warnings) =
+                super::user_hooks::load_merged(&mut Default::default(), Some(root));
+        }
     }
     for warning in &cfg_warnings {
         let _ = writeln!(std::io::stderr(), "agent-hooks: {warning}");

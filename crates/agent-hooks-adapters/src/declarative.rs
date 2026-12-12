@@ -2301,6 +2301,7 @@ impl HarnessAdapter for DeclarativeAdapter {
                 .map(|p| {
                     let s = p.to_string_lossy();
                     ignore_cwd.iter().any(|pat| s.contains(pat.as_str()))
+                        || context.cwd.as_ref().is_some_and(|c| c != &cwd && p == c)
                 })
                 .unwrap_or(true);
             if worktree_is_config {

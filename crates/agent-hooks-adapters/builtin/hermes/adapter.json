@@ -35,16 +35,17 @@
       "post_approval_response",
       "subagent_start",
       "subagent_stop",
-      "on_session_end"
+      "on_session_end",
+      "on_session_finalize"
     ]
   },
   "versions": {
     "v1": {
-      "verified_against": "0.21.3",
+      "verified_against": "1.0.2",
       "agent_cli": {
         "executables": ["hermes"],
         "documentation": ["https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks"],
-        "recipe_source": "resume: https://github.com/herdrdev/herdr/blob/master/src/agent_resume.rs#L197-L285; start, exec, model_args: hermes --help; hermes chat --help (CLI help, hermes 0.21.3)",
+        "recipe_source": "resume: https://github.com/herdrdev/herdr/blob/master/src/agent_resume.rs#L197-L285; start, exec, model_args: hermes --help; hermes chat --help (CLI help, hermes 1.0.2)",
         "resume": {"argv": ["hermes", "--resume", "{session_ref}"], "session_ref": "id"},
         "start": {"argv": ["hermes", "chat", "--query", "{prompt}"]},
         "exec": {"argv": ["hermes", "--oneshot", "{prompt}"]},
@@ -60,6 +61,12 @@
             { "path": "plugin.yaml", "embedded": "plugin.yaml" }
           ],
           "managed_marker": "# managed by agent-hooks"
+        },
+        {
+          "op": "run_command",
+          "command": "hermes plugins enable agent-hooks",
+          "optional": true,
+          "undo": "hermes plugins disable agent-hooks"
         }
       ],
       "events": {
@@ -90,9 +97,11 @@
         "post_approval_response": {"lifecycle": "PostToolUse", "capability": "observe"},
         "subagent_start": {"lifecycle": "SubagentStart", "capability": "observe"},
         "subagent_stop": {"lifecycle": "SubagentStop", "capability": "observe"},
-        "on_session_end": {"lifecycle": "Stop", "capability": "observe"}
+        "on_session_end": {"lifecycle": "Stop", "capability": "observe"},
+        "on_session_finalize": {"lifecycle": "SessionEnd", "capability": "observe"}
       },
       "extraction": {
+        "cwd": ["cwd"],
         "session_id": ["session_id", "sessionId", "sessionID", "conversation_id", "conversationId", "thread_id", "threadId"],
         "parent_session_id": ["parent_session_id", "parentSessionId", "parentSessionID", "parent_id", "parentId", "parentID", "parent_session_hash", "parentSessionHash", "session.parent_id", "session.parent_session_id", "session.parentSessionId", "session.parent_session_hash", "properties.session.parent_id", "properties.session.parent_session_id"],
         "prompt": ["prompt", "user_prompt", "userPrompt", "message", "input"],

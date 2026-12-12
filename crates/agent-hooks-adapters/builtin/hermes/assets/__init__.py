@@ -119,8 +119,79 @@ _KEYS = (
 )
 
 
+def _state_db_session_cwd(session_id):
+    if not isinstance(session_id, str) or not session_id:
+        return ""
+    hermes_home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    db_path = os.path.join(hermes_home, "state.db")
+    if not os.path.isfile(db_path):
+        return ""
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
+        try:
+            row = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        finally:
+            conn.close()
+        cwd = row[0] if row else ""
+        return cwd.strip() if isinstance(cwd, str) else ""
+    except Exception:
+        return ""
+
+
+def _resolve_cwd(kwargs):
+    explicit = kwargs.get("cwd") or kwargs.get("working_dir")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    try:
+        from gateway.session_policy import active_policy
+
+        policy = active_policy()
+        policy_cwd = getattr(policy, "cwd", None)
+        if isinstance(policy_cwd, str) and policy_cwd.strip():
+            return policy_cwd.strip()
+    except Exception:
+        pass
+    scoped = ""
+    try:
+        from agent import runtime_cwd
+
+        scoped = runtime_cwd.scoped_session_cwd()
+        if scoped:
+            return scoped
+    except Exception:
+        pass
+    db_cwd = _state_db_session_cwd(kwargs.get("session_id"))
+    if db_cwd:
+        return db_cwd
+    try:
+        from agent import runtime_cwd
+
+        resolved = str(runtime_cwd.resolve_agent_cwd())
+    except Exception:
+        resolved = ""
+    if not resolved:
+        resolved = os.environ.get("TERMINAL_CWD", "").strip()
+    if not resolved:
+        try:
+            resolved = os.getcwd()
+        except OSError:
+            return ""
+    # Inside the Hermes gateway, os.getcwd() is HERMES_HOME (~/.hermes) whenever
+    # a session-boundary hook runs without a bound _SESSION_CWD. Omit that
+    # fallback so agent-hooks preserves the session's real workspace.
+    hermes_home = os.path.normpath(os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"))
+    if not scoped and os.path.normpath(resolved) == hermes_home:
+        return ""
+    return resolved
+
+
 def build_payload(event, kwargs):
     payload = {"event": event}
+    cwd = _resolve_cwd(kwargs)
+    if cwd:
+        payload["cwd"] = cwd
     for key in _KEYS:
         value = kwargs.get(key)
         if value is None:
@@ -214,6 +285,7 @@ OBSERVED = (
     "subagent_start",
     "subagent_stop",
     "on_session_end",
+    "on_session_finalize",
 )
 
 

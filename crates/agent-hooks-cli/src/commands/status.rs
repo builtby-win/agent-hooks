@@ -359,6 +359,13 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                         }
                     }
                 }
+                if m.id == "hermes" && installed {
+                    if let Some(w) = super::hermes_config::hermes_plugin_disabled_warning(
+                        &expand_op_path("~/.hermes/config.yaml"),
+                    ) {
+                        push_unique(&mut warnings, w);
+                    }
+                }
                 warnings
             },
         });
@@ -369,17 +376,9 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
 /// Whether `name` is an executable on PATH or in the dirs user-installed CLIs
 /// live in, which a GUI-launched process's PATH usually lacks.
 fn binary_on_user_path(name: &str) -> bool {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        for rel in [".local/bin", ".bun/bin", ".cargo/bin", "Library/pnpm"] {
-            dirs.push(home.join(rel));
-        }
-    }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    dirs.iter().any(|dir| dir.join(name).is_file())
+    crate::paths::user_cli_dirs()
+        .iter()
+        .any(|dir| dir.join(name).is_file())
 }
 
 /// Count staged asset files that look managed (marker or agent-hooks
@@ -1019,11 +1018,9 @@ mod tests {
             vec![vec!["/tmp/a.sock".to_string(), "/tmp/b.sock".to_string()]]
         );
         assert!(socket_mismatch_warning(&staged[0], Path::new("/tmp/b.sock")).is_none());
-        assert!(
-            socket_mismatch_warning(&staged[0], Path::new("/tmp/c.sock"))
-                .unwrap()
-                .starts_with("socket-mismatch")
-        );
+        assert!(socket_mismatch_warning(&staged[0], Path::new("/tmp/c.sock"))
+            .unwrap()
+            .starts_with("socket-mismatch"));
         assert!(socket_mismatch_warning(&[], Path::new("/tmp/c.sock")).is_none());
     }
 }

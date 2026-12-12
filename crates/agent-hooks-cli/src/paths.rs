@@ -93,3 +93,33 @@ pub fn expand_op_path(raw: &str) -> PathBuf {
     }
     expand_tilde(&expand_env_vars(&s))
 }
+
+/// `PATH` entries followed by standard user-installed CLI directories that GUI
+/// apps often omit (`.local/bin`, `.bun/bin`, `.cargo/bin`, `Library/pnpm`,
+/// Homebrew).
+pub fn user_cli_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        for rel in [".local/bin", ".bun/bin", ".cargo/bin", "Library/pnpm"] {
+            let dir = home.join(rel);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let dir = PathBuf::from(sys_dir);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Joined `PATH` value including [`user_cli_dirs`].
+pub fn user_cli_path_env() -> std::ffi::OsString {
+    std::env::join_paths(user_cli_dirs()).unwrap_or_default()
+}

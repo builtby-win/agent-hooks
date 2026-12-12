@@ -50,7 +50,7 @@ pub fn is_config_dir_path(p: &std::path::Path) -> bool {
         CONFIG_DIRS.iter().any(|d| s == *d)
             // Legacy substring fallback for paths like `.../.gemini/config`.
             || s.contains(".gemini")
-    })
+    }) || p.file_name().is_some_and(|n| n == ".hermes")
 }
 
 fn permission_prompt_id(event: &AgentEvent) -> Option<String> {
@@ -528,6 +528,13 @@ mod tests {
             last_ev.git_worktree,
             Some(PathBuf::from("/Users/developer/project"))
         );
+
+        assert!(is_config_dir_path(std::path::Path::new(
+            "/Users/developer/.hermes"
+        )));
+        assert!(!is_config_dir_path(std::path::Path::new(
+            "/Users/developer/.hermes/hermes-agent"
+        )));
     }
 
     #[test]

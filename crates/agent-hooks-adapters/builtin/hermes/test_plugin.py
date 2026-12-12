@@ -98,9 +98,70 @@ class HermesPluginTest(unittest.TestCase):
         mod = load()
         p = mod.build_payload(
             "pre_llm_call",
-            {"session_id": "h1", "conversation_history": [{"role": "user"}] * 1000, "user_message": "x" * 10000, "is_first_turn": True},
+            {
+                "session_id": "h1",
+                "cwd": "/work/proj",
+                "conversation_history": [{"role": "user"}] * 1000,
+                "user_message": "x" * 10000,
+                "is_first_turn": True,
+            },
         )
-        self.assertEqual(p, {"event": "pre_llm_call", "session_id": "h1", "is_first_turn": True})
+        self.assertEqual(p, {"event": "pre_llm_call", "cwd": "/work/proj", "session_id": "h1", "is_first_turn": True})
+
+    def test_payload_resolves_session_cwd_and_ignores_hermes_home(self):
+        import sys
+        import types
+
+        hermes_home = tempfile.mkdtemp()
+        mod = load(env={"HERMES_HOME": hermes_home})
+
+        fake_agent = types.ModuleType("agent")
+        fake_runtime_cwd = types.ModuleType("agent.runtime_cwd")
+        scoped_value = ["/work/real-repo"]
+        fake_runtime_cwd.scoped_session_cwd = lambda: scoped_value[0]
+        fake_runtime_cwd.resolve_agent_cwd = lambda: scoped_value[0] or hermes_home
+        fake_agent.runtime_cwd = fake_runtime_cwd
+
+        old_agent = sys.modules.get("agent")
+        old_rc = sys.modules.get("agent.runtime_cwd")
+        old_home = os.environ.get("HERMES_HOME")
+        sys.modules["agent"] = fake_agent
+        sys.modules["agent.runtime_cwd"] = fake_runtime_cwd
+        os.environ["HERMES_HOME"] = hermes_home
+        try:
+            p = mod.build_payload("on_session_start", {"session_id": "h1"})
+            self.assertEqual(p["cwd"], "/work/real-repo")
+
+            # active_policy().cwd beats scoped_session_cwd() / TERMINAL_CWD.
+            fake_gw = types.ModuleType("gateway")
+            fake_sp = types.ModuleType("gateway.session_policy")
+            fake_sp.active_policy = lambda: types.SimpleNamespace(cwd="/work/policy-repo")
+            fake_gw.session_policy = fake_sp
+            sys.modules["gateway"] = fake_gw
+            sys.modules["gateway.session_policy"] = fake_sp
+            try:
+                p_pol = mod.build_payload("on_session_start", {"session_id": "h1"})
+                self.assertEqual(p_pol["cwd"], "/work/policy-repo")
+            finally:
+                sys.modules.pop("gateway", None)
+                sys.modules.pop("gateway.session_policy", None)
+
+            scoped_value[0] = ""
+            p_end = mod.build_payload("on_session_finalize", {"session_id": "h1"})
+            self.assertNotIn("cwd", p_end)
+        finally:
+            if old_home is not None:
+                os.environ["HERMES_HOME"] = old_home
+            else:
+                os.environ.pop("HERMES_HOME", None)
+            if old_agent is not None:
+                sys.modules["agent"] = old_agent
+            else:
+                sys.modules.pop("agent", None)
+            if old_rc is not None:
+                sys.modules["agent.runtime_cwd"] = old_rc
+            else:
+                sys.modules.pop("agent.runtime_cwd", None)
 
     def test_subagent_events_belong_to_parent(self):
         mod = load()
@@ -127,7 +188,14 @@ class HermesPluginTest(unittest.TestCase):
 
         mod.register(Ctx())
         # legacy b2v_hooks.py registered these five; the rest are new.
-        for name in ("on_session_start", "pre_llm_call", "pre_tool_call", "pre_approval_request", "on_session_end"):
+        for name in (
+            "on_session_start",
+            "pre_llm_call",
+            "pre_tool_call",
+            "pre_approval_request",
+            "on_session_end",
+            "on_session_finalize",
+        ):
             self.assertIn(name, hooks)
         self.assertEqual(
             hooks["pre_tool_call"](session_id="h1", tool_name="terminal", args={"command": "rm -rf /"}),

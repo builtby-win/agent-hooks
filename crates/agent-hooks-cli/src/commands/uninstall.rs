@@ -197,6 +197,21 @@ pub fn run(args: UninstallArgs) -> anyhow::Result<()> {
                 }
                 InstallOp::RunCommand { undo, .. } => {
                     if let Some(cmd) = undo {
+                        if manifest.id == "hermes" && cmd == "hermes plugins disable agent-hooks" {
+                            let hermes_home = crate::paths::expand_op_path("~/.hermes");
+                            if let Ok(Some(changed)) =
+                                super::hermes_config::try_disable_hermes_plugin(&hermes_home)
+                            {
+                                if changed {
+                                    println!(
+                                        "✓ {} — disabled agent-hooks in ~/.hermes/config.yaml",
+                                        manifest.display_name
+                                    );
+                                    removed_for_harness += 1;
+                                }
+                                continue;
+                            }
+                        }
                         run_undo(cmd, &manifest.display_name);
                     }
                     // Symlinked local-path plugins (omp) defeat `omp plugin
@@ -270,10 +285,12 @@ fn run_undo(command: &str, display_name: &str) {
     #[cfg(unix)]
     let status = std::process::Command::new("sh")
         .args(["-c", command])
+        .env("PATH", crate::paths::user_cli_path_env())
         .status();
     #[cfg(windows)]
     let status = std::process::Command::new("cmd")
         .args(["/C", command])
+        .env("PATH", crate::paths::user_cli_path_env())
         .status();
     #[cfg(not(any(unix, windows)))]
     let status: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::new(

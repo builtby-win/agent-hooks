@@ -635,6 +635,16 @@ fn install_for_manifest(
             InstallOp::RunCommand {
                 command, optional, ..
             } => {
+                if manifest.id == "hermes" && command == "hermes plugins enable agent-hooks" {
+                    let hermes_home = expand_op_path("~/.hermes");
+                    if let Ok(Some(changed)) =
+                        super::hermes_config::try_enable_hermes_plugin(&hermes_home, total > 0)
+                    {
+                        up_to_date = true;
+                        touched_config = touched_config || changed;
+                        continue;
+                    }
+                }
                 let ran = op_run_command(
                     command,
                     *optional,
@@ -1719,10 +1729,12 @@ fn run_shell_timeout(rendered: &str) -> std::io::Result<Option<std::process::Exi
     #[cfg(unix)]
     let mut child = std::process::Command::new("sh")
         .args(["-c", rendered])
+        .env("PATH", crate::paths::user_cli_path_env())
         .spawn()?;
     #[cfg(windows)]
     let mut child = std::process::Command::new("cmd")
         .args(["/C", rendered])
+        .env("PATH", crate::paths::user_cli_path_env())
         .spawn()?;
     #[cfg(not(any(unix, windows)))]
     return Err(std::io::Error::new(
@@ -1750,7 +1762,10 @@ fn executable_available(program: &str) -> bool {
     if program.contains('/') || program.contains('\\') {
         return Path::new(program).exists();
     }
-    is_binary_on_path(program)
+    crate::paths::user_cli_dirs().iter().any(|dir| {
+        dir.join(program).is_file()
+            || (cfg!(windows) && dir.join(format!("{program}.exe")).is_file())
+    })
 }
 
 fn print_notes(notes: Option<&agent_hooks_adapters::manifest::Notes>) {

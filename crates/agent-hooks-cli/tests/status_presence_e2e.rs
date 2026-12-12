@@ -46,3 +46,13 @@ fn which_omp() -> bool {
         .iter()
         .any(|p| std::path::Path::new(p).is_file())
 }
+
+#[test]
+fn antigravity_desktop_store_counts_as_present_without_agy_or_hooks() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    assert!(!exists(home.path(), cwd.path(), "antigravity") || std::path::Path::new("/Applications/Antigravity.app").is_dir());
+
+    std::fs::create_dir_all(home.path().join(".gemini/antigravity")).unwrap();
+    assert!(exists(home.path(), cwd.path(), "antigravity"));
+}

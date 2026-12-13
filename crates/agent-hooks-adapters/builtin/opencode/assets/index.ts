@@ -365,7 +365,15 @@ function emit(agentEvent: string, payload: any): void {
 // Awaited forward for gate hooks. Resolves the daemon decision JSON;
 // falls back to {} (no verdict) on any failure, so opencode keeps its own
 // handling — never blocked by hook infra, never silently approved by it.
-function query(agentEvent: string, payload: any, timeoutMs: number = GATE_TIMEOUT_MS): Promise<any> {
+// `onChild` hands back a cancel for a gate opencode may resolve on its own:
+// killing the child closes its socket, and the daemon then drops the hold
+// instead of keeping it answerable to nobody until the deadline.
+function query(
+  agentEvent: string,
+  payload: any,
+  timeoutMs: number = GATE_TIMEOUT_MS,
+  onChild?: (cancel: () => void) => void,
+): Promise<any> {
   return new Promise((resolve) => {
     if (hooksDisabled()) {
       resolve({});
@@ -381,7 +389,10 @@ function query(agentEvent: string, payload: any, timeoutMs: number = GATE_TIMEOU
       return;
     }
     let out = "";
+    let settled = false;
     const done = (value: any) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve(value);
     };
@@ -403,6 +414,14 @@ function query(agentEvent: string, payload: any, timeoutMs: number = GATE_TIMEOU
       } catch {
         done({});
       }
+    });
+    onChild?.(() => {
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
+      done({});
     });
     try {
       child.stdin.end(JSON.stringify(withSessionId(payload)));
@@ -569,6 +588,7 @@ function findRequestId(event: any, props: any): string | undefined {
   const request = obj(event?.request ?? props?.request);
   const permission = obj(event?.permission ?? props?.permission);
   const question = obj(event?.question ?? props?.question);
+  const form = obj(event?.form ?? props?.form);
   for (const candidate of [
     event?.requestID, event?.requestId, event?.request_id,
     props?.requestID, props?.requestId, props?.request_id, props?.id,
@@ -576,6 +596,7 @@ function findRequestId(event: any, props: any): string | undefined {
     request.requestID, request.requestId, request.request_id, request.id,
     permission.id,
     question.id,
+    form.id,
     event?.id,
   ]) {
     if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
@@ -591,6 +612,60 @@ function requestIds(event: any, props: any): Record<string, string> {
   // guess which one this build reads.
   return { id, requestID: id, request_id: id, requestId: id };
 }
+
+// Gate children still held by the daemon, keyed `<session>/<request id>`.
+// opencode can resolve a gate itself (the user answers its own permission or
+// question dialog in the TUI); without cancelling the held child the daemon
+// keeps the hold until its deadline, so every consumer shows a prompt that no
+// longer exists. A Map because one session can have a question and a
+// permission open at once.
+const pendingGates = new Map<string, () => void>();
+
+function registerGate(key: string | undefined, cancel: () => void): void {
+  if (key) pendingGates.set(key, cancel);
+}
+
+function forgetGate(key: string | undefined): void {
+  if (key) pendingGates.delete(key);
+}
+
+function gateKey(event: any, props: any): string | undefined {
+  const id = findRequestId(event, props);
+  return id ? `${getSessionId(props) ?? "-"}/${id}` : undefined;
+}
+
+// The gate a resolution event names. Events have carried the request id at
+// different depths per version (findRequestId covers those), and some name
+// only the session: fall back to it when exactly one gate is open there.
+function pendingGate(event: any, props: any): { key: string; cancel: () => void } | undefined {
+  const id = findRequestId(event, props);
+  const sid = getSessionId(props);
+  if (id) {
+    const exact = gateKey(event, props)!;
+    const cancel = pendingGates.get(exact);
+    if (cancel) return { key: exact, cancel };
+    for (const [key, c] of pendingGates) {
+      if (key.endsWith(`/${id}`)) return { key, cancel: c };
+    }
+    // A named request we are not holding: never touch a different open gate.
+    return undefined;
+  }
+  if (sid) {
+    const matches = [...pendingGates].filter(([key]) => key.startsWith(`${sid}/`));
+    if (matches.length === 1) return { key: matches[0][0], cancel: matches[0][1] };
+  }
+  return undefined;
+}
+
+// Events opencode emits once it has resolved a gate on its own.
+const RESOLVED_EVENTS = new Set([
+  "permission.replied",
+  "question.replied",
+  "question.rejected",
+  "form.replied",
+  "form.rejected",
+  "form.cancelled",
+]);
 
 /// Reply through one SDK-style client object. True when the call resolves
 /// without throwing — the call itself is the delivery confirmation.
@@ -811,7 +886,10 @@ export async function AgentHooksPlugin(plugin: any = {}) {
       emit("tool.execute.after", { ...(input ?? {}), output: output?.output, title: output?.title });
     },
     "permission.ask": async (input: any, output: any) => {
-      const decision = await query("permission.ask", input ?? {});
+      const key = gateKey(input, input);
+      const decision = await query("permission.ask", input ?? {}, GATE_TIMEOUT_MS, (cancel) =>
+        registerGate(key, cancel),
+      ).finally(() => forgetGate(key));
       // opencode's status is "ask" | "deny" | "allow". Escalation is its own
       // outcome here: collapsing ask into allow silently approves the very
       // call a decider wanted a human to confirm.
@@ -852,11 +930,29 @@ export async function AgentHooksPlugin(plugin: any = {}) {
       if (name === "question.asked" || name === "question.v2.asked") {
         const v2 = name === "question.v2.asked";
         debug(`${name} received`);
+        const key = gateKey(event, props);
         // Not awaited: holding for a human would stall every later event on
         // this stream (busy/idle, other sessions) until the answer lands.
-        void query("question.asked", props, QUESTION_TIMEOUT_MS)
+        void query("question.asked", props, QUESTION_TIMEOUT_MS, (cancel) =>
+          registerGate(key, cancel),
+        )
           .then((decision) => deliverQuestionReply(event, props, decision, v2))
-          .catch((err) => debug(`question handling failed: ${err}`));
+          .catch((err) => debug(`question handling failed: ${err}`))
+          .finally(() => forgetGate(key));
+        return;
+      }
+
+      // opencode resolved a gate itself (answered its own dialog in the TUI,
+      // or rejected it). Cancel the held child: the daemon drops the hold the
+      // moment the socket closes, instead of keeping a dead prompt around
+      // until its deadline.
+      if (RESOLVED_EVENTS.has(name)) {
+        const gate = pendingGate(event, props);
+        debug(`${name}: ${gate ? "cancelling the held gate" : "no held gate"}`);
+        if (gate) {
+          gate.cancel();
+          forgetGate(gate.key);
+        }
         return;
       }
 

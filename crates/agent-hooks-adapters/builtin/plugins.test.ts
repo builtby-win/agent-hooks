@@ -22,15 +22,21 @@ let dir = "";
 let logFile = "";
 let verdictFile = "";
 let fakeBin = "";
+let holdFile = "";
+let cancelLog = "";
 let loadSeq = 0;
 
 beforeAll(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "ah-plugins-")));
   logFile = join(dir, "calls.log");
   verdictFile = join(dir, "verdict.json");
+  holdFile = join(dir, "hold");
+  cancelLog = join(dir, "cancelled.log");
   fakeBin = join(dir, "agent-hooks");
   // One JSON line per call: {"args":[...],"input":<stdin>}. Gate queries read
-  // their verdict from the verdict file (absent => no output).
+  // their verdict from the verdict file (absent => no output). While the hold
+  // file exists the call stays alive like a daemon-held gate, logging the
+  // argv it was cancelled with when the plugin kills it.
   writeFileSync(
     fakeBin,
     `#!/bin/sh
@@ -39,6 +45,11 @@ input=$(cat)
 args=""
 for a in "$@"; do args="$args\\"$a\\","; done
 printf '{"args":[%s],"input":%s}\\n' "\${args%,}" "\${input:-null}" >> "${logFile}"
+if [ -f "${holdFile}" ]; then
+  trap 'echo "$*" >> "${cancelLog}"; kill $sleep_pid 2>/dev/null; exit 0' TERM
+  sleep 60 & sleep_pid=$!
+  wait $sleep_pid
+fi
 [ -f "${verdictFile}" ] && cat "${verdictFile}"
 exit 0
 `,
@@ -61,6 +72,7 @@ function calls(): Call[] {
 
 function reset(verdict?: unknown): void {
   rmSync(logFile, { force: true });
+  rmSync(cancelLog, { force: true });
   if (verdict === undefined) rmSync(verdictFile, { force: true });
   else writeFileSync(verdictFile, JSON.stringify(verdict));
 }
@@ -790,6 +802,50 @@ describe("opencode asset", () => {
     // Unknown session: remember the title but do not create it early.
     expect(mod.forwardSessionEvent("session.updated", { info: { id: "t2", title: "Other" } })).toEqual([]);
     expect(mod.withSessionId({ sessionID: "t2" }).session_title).toBe("Other");
+  });
+
+  test("a question resolved in the TUI cancels its held gate", async () => {
+    reset();
+    writeFileSync(holdFile, "");
+    const cancelled = () =>
+      existsSync(cancelLog) ? readFileSync(cancelLog, "utf8").split("\n").filter((l) => l.trim()) : [];
+    const until = async (want: number) => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && cancelled().length < want) await Bun.sleep(20);
+      return cancelled();
+    };
+    try {
+      const mod = await load("opencode", { bin: fakeBin });
+      const hooks = await mod.AgentHooksPlugin({});
+      const asked = (requestID: string) =>
+        hooks.event({
+          event: {
+            type: "question.asked",
+            properties: { sessionID: "s-hold", requestID, questions: [{ id: "q1", question: "Pick", options: [{ label: "A" }] }] },
+          },
+        });
+      const replied = (requestID: string) =>
+        hooks.event({ event: { type: "question.replied", properties: { sessionID: "s-hold", requestID } } });
+
+      await asked("req-1");
+      expect(events(await settle(1))).toEqual(["question.asked"]);
+      // Another request resolving says nothing about this gate.
+      await replied("req-other");
+      await Bun.sleep(150);
+      expect(cancelled()).toEqual([]);
+      // Its own request resolving kills the held child (the daemon drops the hold).
+      await replied("req-1");
+      expect(await until(1)).toHaveLength(1);
+      expect(cancelled()[0]).toContain("question.asked");
+
+      // The next question is tracked independently.
+      await asked("req-2");
+      await settle(2);
+      await replied("req-2");
+      expect(await until(2)).toHaveLength(2);
+    } finally {
+      rmSync(holdFile, { force: true });
+    }
   });
 
   // b2v-hooks.ts mapV2EventToV1 (V2 dropped session.status/idle).

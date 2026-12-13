@@ -60,6 +60,25 @@ impl JsonRpcNotification {
             params: serde_json::to_value(event).unwrap_or_default(),
         }
     }
+
+    /// A hold left the daemon: answered, timed out, deferred, or its hook
+    /// went away. Sent to every subscriber, filter or not.
+    pub fn prompt_resolved(prompt_id: &str) -> Self {
+        Self {
+            jsonrpc: "2.0".to_string(),
+            method: PROMPT_RESOLVED_METHOD.to_string(),
+            params: serde_json::json!({ "prompt_id": prompt_id }),
+        }
+    }
+}
+
+/// Notification method sent when a held prompt is no longer pending.
+pub const PROMPT_RESOLVED_METHOD: &str = "prompt.resolved";
+
+/// Params of a [`PROMPT_RESOLVED_METHOD`] notification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptResolvedParams {
+    pub prompt_id: String,
 }
 
 /// Subscription filter parameters for consumers

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_hooks_protocol::{AgentEvent, PromptDecision};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{broadcast, oneshot, Mutex};
 use tracing::{debug, warn};
 
 use crate::error::CoreError;
@@ -82,6 +82,19 @@ pub struct PromptMediator {
     env_requests: parking_lot::Mutex<HashMap<u64, Vec<String>>>,
     /// Connection id source.
     next_conn: AtomicU64,
+    /// prompt_ids of holds that just left `pending`, for subscribers.
+    resolved: ResolvedBus,
+}
+
+/// Fan-out of resolved prompt ids; a newtype only so the mediator can keep
+/// deriving `Default`.
+#[derive(Debug)]
+struct ResolvedBus(broadcast::Sender<String>);
+
+impl Default for ResolvedBus {
+    fn default() -> Self {
+        Self(broadcast::channel(256).0)
+    }
 }
 
 /// Display metadata for one held prompt (powers `prompt.list`).
@@ -390,11 +403,23 @@ impl PromptMediator {
                 index.remove(&(session_id, key));
             }
         }
-        self.info.lock().await.remove(prompt_id);
+        // Only the call that drops the metadata announces: respond and the
+        // waiter's own cleanup both land here.
+        let was_held = self.info.lock().await.remove(prompt_id).is_some();
         self.claimed
             .lock()
             .await
             .retain(|_, owner| owner != prompt_id);
+        if was_held {
+            let _ = self.resolved.0.send(prompt_id.to_string());
+        }
+    }
+
+    /// Ids of holds as they stop being pending (any exit: answer, timeout,
+    /// defer, cancel). A lagged receiver may miss some; `prompt.list` is the
+    /// ground truth.
+    pub fn subscribe_resolved(&self) -> broadcast::Receiver<String> {
+        self.resolved.0.subscribe()
     }
     /// Event ids currently claimed by `prompt_id` (usually ≤1).
     async fn owned_events(&self, prompt_id: &str) -> Vec<String> {
@@ -794,6 +819,40 @@ mod tests {
         assert_eq!(list[0].session_id, "ses1");
         assert_eq!(list[0].question.as_deref(), Some("Bash rm -rf?"));
         assert_eq!(list[0].waiters, 1);
+    }
+
+    /// Every way a hold ends announces it once, so a subscriber can drop its
+    /// card without polling `prompt.list`.
+    #[tokio::test]
+    async fn a_hold_leaving_pending_is_announced_once() {
+        let mediator = Arc::new(PromptMediator::new());
+        let mut resolved = mediator.subscribe_resolved();
+        let meta = || PromptMeta {
+            harness: "opencode".to_string(),
+            session_id: "s".to_string(),
+            key: "k".to_string(),
+            question: None,
+            prompt: None,
+            created_at: Instant::now(),
+        };
+
+        // The harness answered its own dialog: the waiter gives up.
+        let rx = mediator.register_with_info("gone".to_string(), meta()).await;
+        drop(rx);
+        mediator.remove_prompt("gone").await;
+        mediator.remove_prompt("gone").await;
+        assert_eq!(resolved.try_recv().unwrap(), "gone");
+
+        // A decider answered it; the waiter's cleanup afterwards adds nothing.
+        let rx = mediator.register_with_info("answered".to_string(), meta()).await;
+        mediator
+            .respond("answered", PromptDecision::defer())
+            .await
+            .unwrap();
+        drop(rx);
+        mediator.remove_prompt("answered").await;
+        assert_eq!(resolved.try_recv().unwrap(), "answered");
+        assert!(resolved.try_recv().is_err());
     }
 
     /// Register a hold carrying one single-select question `color`

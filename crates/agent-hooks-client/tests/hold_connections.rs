@@ -186,3 +186,48 @@ async fn rejected_subscription_ends_the_stream_without_retrying() {
         "no reconnect after a rejection"
     );
 }
+
+#[tokio::test]
+async fn subscribers_are_told_when_a_hold_ends() {
+    use agent_hooks_client::{SubscriptionFilter, SubscriptionItem};
+    use agent_hooks_protocol::Decide;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("d.sock");
+    let daemon_socket = socket.clone();
+    tokio::spawn(async move {
+        let _ = AgentHooksDaemon::new().run(Some(daemon_socket)).await;
+    });
+    let client = AgentHooksClient::connect_to(socket.to_str().unwrap())
+        .await
+        .expect("daemon up");
+    let mut items = Box::pin(client.subscribe_items(Some(SubscriptionFilter {
+        decide: Decide::Enabled(true),
+        ..Default::default()
+    })));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut hook = send_gate(&socket, "end-1").await;
+    hook.shutdown().await.expect("half-close");
+    let prompt_id = loop {
+        let item = tokio::time::timeout(Duration::from_secs(10), items.next())
+            .await
+            .expect("held event arrives")
+            .expect("stream item");
+        if let SubscriptionItem::Event(event) = item {
+            break event.hold.expect("event carries its hold").prompt_id;
+        }
+    };
+    // The harness answered its own dialog and the hook went away.
+    drop(hook);
+    loop {
+        let item = tokio::time::timeout(Duration::from_secs(10), items.next())
+            .await
+            .expect("the end is announced")
+            .expect("stream item");
+        if let SubscriptionItem::PromptResolved(id) = item {
+            assert_eq!(id, prompt_id);
+            break;
+        }
+    }
+}

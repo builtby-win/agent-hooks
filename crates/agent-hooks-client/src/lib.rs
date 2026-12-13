@@ -9,7 +9,7 @@ pub mod client;
 pub mod error;
 
 pub use client::{
-    default_socket_path, AgentHooksClient, SessionSummary, DEFAULT_UNIX_SOCKET_PATH,
+    default_socket_path, AgentHooksClient, SessionSummary, SubscriptionItem, DEFAULT_UNIX_SOCKET_PATH,
     DEFAULT_WINDOWS_PIPE_PATH, ENV_AGENT_HOOKS_SOCKET,
 };
 pub use error::ClientError;

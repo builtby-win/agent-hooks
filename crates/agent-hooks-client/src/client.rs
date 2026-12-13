@@ -4,7 +4,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use agent_hooks_protocol::rpc::{event_passes_filter, MAX_LINE_BYTES};
+use agent_hooks_protocol::rpc::{event_passes_filter, PromptResolvedParams, MAX_LINE_BYTES, PROMPT_RESOLVED_METHOD};
 use agent_hooks_protocol::{
     AgentEvent, Decide, DecideScope, NormalizedStatus, PromptDecision, SubscriptionFilter,
 };
@@ -15,6 +15,14 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufR
 use tokio::sync::mpsc;
 
 use crate::error::ClientError;
+
+/// One item of the daemon's subscription stream.
+#[derive(Debug, Clone)]
+pub enum SubscriptionItem {
+    Event(AgentEvent),
+    /// The hold with this prompt id is no longer pending.
+    PromptResolved(String),
+}
 
 // ---------------------------------------------------------------------------
 // socket path helpers
@@ -308,8 +316,25 @@ impl AgentHooksClient {
         &self,
         filter: Option<SubscriptionFilter>,
     ) -> impl Stream<Item = AgentEvent> + Send + 'static {
+        Box::pin(self.subscribe_items(filter).filter_map(|item| async move {
+            match item {
+                SubscriptionItem::Event(event) => Some(event),
+                SubscriptionItem::PromptResolved(_) => None,
+            }
+        }))
+    }
+
+    /// Like [`subscribe`](Self::subscribe), but also yields the daemon's
+    /// push when a hold stops being pending, so a queued card can go away the
+    /// moment the harness answers its own dialog. Daemons that predate the
+    /// push never send it; keep a slow `prompt.list` check as a fallback.
+    /// Resolutions are not filtered: they carry no session.
+    pub fn subscribe_items(
+        &self,
+        filter: Option<SubscriptionFilter>,
+    ) -> impl Stream<Item = SubscriptionItem> + Send + 'static {
         let path = self.path.clone();
-        let (tx, rx) = mpsc::channel::<AgentEvent>(256);
+        let (tx, rx) = mpsc::channel::<SubscriptionItem>(256);
         let filter_for_task = filter.clone();
 
         tokio::spawn(async move {
@@ -652,7 +677,7 @@ async fn try_rpc_call(
 async fn subscribe_once(
     path: &str,
     filter: Option<SubscriptionFilter>,
-    tx: &mpsc::Sender<AgentEvent>,
+    tx: &mpsc::Sender<SubscriptionItem>,
 ) -> Result<(), ClientError> {
     use agent_hooks_protocol::{JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
 
@@ -706,7 +731,7 @@ async fn subscribe_once(
             if filter
                 .as_ref()
                 .is_none_or(|f| event_passes_filter(&event, f))
-                && tx.send(event).await.is_err()
+                && tx.send(SubscriptionItem::Event(event)).await.is_err()
             {
                 return Ok(());
             }
@@ -720,7 +745,7 @@ async fn subscribe_once(
                     if filter
                         .as_ref()
                         .is_none_or(|f| event_passes_filter(&event, f))
-                        && tx.send(event).await.is_err()
+                        && tx.send(SubscriptionItem::Event(event)).await.is_err()
                     {
                         return Ok(());
                     }
@@ -733,7 +758,7 @@ async fn subscribe_once(
                             if filter
                                 .as_ref()
                                 .is_none_or(|f| event_passes_filter(&event, f))
-                                && tx.send(event).await.is_err()
+                                && tx.send(SubscriptionItem::Event(event)).await.is_err()
                             {
                                 return Ok(());
                             }
@@ -741,6 +766,20 @@ async fn subscribe_once(
                         }
                     }
                 }
+            }
+            if notif.method == PROMPT_RESOLVED_METHOD {
+                if let Ok(resolved) =
+                    serde_json::from_value::<PromptResolvedParams>(notif.params.clone())
+                {
+                    if tx
+                        .send(SubscriptionItem::PromptResolved(resolved.prompt_id))
+                        .await
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+                continue;
             }
             // Ignore other notification types
             continue;
@@ -768,7 +807,7 @@ async fn subscribe_once(
                         if filter
                             .as_ref()
                             .is_none_or(|f| event_passes_filter(&event, f))
-                            && tx.send(event).await.is_err()
+                            && tx.send(SubscriptionItem::Event(event)).await.is_err()
                         {
                             return Ok(());
                         }

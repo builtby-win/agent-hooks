@@ -794,11 +794,33 @@ async fn handle_unix_connection(
         // If subscribed, we need to multiplex: wait for either a new line from client
         // OR a new broadcast event to forward.
         if sub.is_subscribed {
-            let Some(rx) = sub.rx.as_mut() else {
+            let (Some(rx), Some(resolved)) = (sub.rx.as_mut(), sub.resolved.as_mut()) else {
                 sub.is_subscribed = false;
                 continue;
             };
             tokio::select! {
+                id = resolved.recv() => {
+                    match id {
+                        Ok(prompt_id) => {
+                            let mut out = serde_json::to_string(&JsonRpcNotification::prompt_resolved(&prompt_id)).unwrap_or_default();
+                            out.push('\n');
+                            let sent = tokio::time::timeout(SUBSCRIBER_WRITE_TIMEOUT, async {
+                                write_half.write_all(out.as_bytes()).await?;
+                                write_half.flush().await
+                            })
+                            .await;
+                            if !matches!(sent, Ok(Ok(()))) {
+                                warn!("subscriber stalled or write failed, disconnecting");
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            warn!(skipped = n, "subscriber lagged on prompt resolutions");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                    continue;
+                }
                 // New broadcast event
                 ev = rx.recv() => {
                     match ev {
@@ -961,6 +983,8 @@ struct Subscription {
     filter: Option<SubscriptionFilter>,
     /// Broadcast receiver for this connection's subscription (created on subscribe).
     rx: Option<broadcast::Receiver<AgentEvent>>,
+    /// Hold-resolution feed, created alongside `rx`.
+    resolved: Option<broadcast::Receiver<String>>,
 }
 /// Removes the connection's decider flag on every exit path (including `?`).
 struct ConnGuard {
@@ -1053,11 +1077,33 @@ async fn handle_interprocess_connection(
 
     loop {
         if sub.is_subscribed {
-            let Some(rx) = sub.rx.as_mut() else {
+            let (Some(rx), Some(resolved)) = (sub.rx.as_mut(), sub.resolved.as_mut()) else {
                 sub.is_subscribed = false;
                 continue;
             };
             tokio::select! {
+                id = resolved.recv() => {
+                    match id {
+                        Ok(prompt_id) => {
+                            let mut out = serde_json::to_string(&JsonRpcNotification::prompt_resolved(&prompt_id)).unwrap_or_default();
+                            out.push('\n');
+                            let sent = tokio::time::timeout(SUBSCRIBER_WRITE_TIMEOUT, async {
+                                write_half.write_all(out.as_bytes()).await?;
+                                write_half.flush().await
+                            })
+                            .await;
+                            if !matches!(sent, Ok(Ok(()))) {
+                                warn!("subscriber stalled or write failed, disconnecting");
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            warn!(skipped = n, "subscriber lagged on prompt resolutions");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                    continue;
+                }
                 ev = rx.recv() => {
                     match ev {
                         Ok(event) => {
@@ -1469,6 +1515,7 @@ async fn dispatch_rpc_line(
             );
             sub.filter = f.clone();
             sub.rx = Some(broadcaster.subscribe());
+            sub.resolved = Some(mediator.subscribe_resolved());
             sub.is_subscribed = true;
             // Ack
             let resp = JsonRpcResponse {
@@ -1584,6 +1631,7 @@ async fn dispatch_rpc_line(
             deny_orphaned_holds(mediator).await;
             sub.is_subscribed = false;
             sub.rx = None;
+            sub.resolved = None;
             let resp = JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
                 id,

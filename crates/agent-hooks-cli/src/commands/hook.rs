@@ -956,26 +956,10 @@ fn detect_tty() -> Option<String> {
     None
 }
 
+/// The harness that ran this hook (or the shell it used to), still alive after the shim exits.
 #[cfg(unix)]
 fn get_ppid() -> Option<u32> {
-    // Use libc via std? Avoid extra dep — read /proc/self/stat on Linux
-    // and fallback to None on macOS.
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
-            // ppid is 4th field
-            if let Some(ppid) = stat.split_whitespace().nth(3) {
-                if let Ok(v) = ppid.parse() {
-                    return Some(v);
-                }
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    Some(std::os::unix::process::parent_id())
 }
 
 #[cfg(windows)]

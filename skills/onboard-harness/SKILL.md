@@ -148,8 +148,10 @@ Fill in the manifest to make them pass:
 - `install`: ordered ops. `json_hooks`/`toml_hooks` write one hook entry per
   host event: `entry_shape` is `flat` (handler object directly, Cursor),
   `matcher_group` (`[{matcher:"*", hooks:[handler]}]`, Claude/Codex — matcher
-  is always `"*"`), or `named` (same wrap under a `{name}` group with
-  `enabled:true`, Antigravity). The entry's `command` is overwritten with the
+  is always `"*"`), `group` (`[{hooks:[handler]}]`, matcher key omitted —
+  Command Code, where a matcher also suppresses tool-less events), or
+  `named` (same wrap under a `{name}` group with `enabled:true`,
+  Antigravity). The entry's `command` is overwritten with the
   canonical binary-aware command unless the template embeds `{command}`;
   `{event}` interpolates the host event. `stage_assets` is for plugin
   harnesses with no hook config (Pi, OpenCode, omp): writes files

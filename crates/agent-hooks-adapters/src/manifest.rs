@@ -134,6 +134,14 @@ impl<'de> Deserialize<'de> for LifecycleRef {
 pub enum EntryShape {
     Flat,
     MatcherGroup,
+    /// A matcher group whose `matcher` key is omitted entirely
+    /// (`[{ "hooks": [handler] }]`). Hosts that treat a matcher as a
+    /// per-tool filter (Command Code: a regex tested against the display
+    /// name) also skip matcher groups on events with no tool (Stop,
+    /// SessionStart), so an omitted matcher is the only portable
+    /// match-everything form. `toml_hooks` renders `[[<event>]]` with the
+    /// `matcher` line left out.
+    Group,
     Named,
     /// The event key's value is the bare hook command string
     /// (`hooks.<event> = "<cmd>"`): one command per event, e.g. jcode.

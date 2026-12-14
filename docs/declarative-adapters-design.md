@@ -238,6 +238,10 @@ future harnesses need is far more likely to be a parameter than a sixth op.
     [handler] }]` (Claude, Codex). The matcher is always `"*"` (match
     everything) — there is no per-matcher narrowing; narrow with local-hook
     `when` filters instead.
+  - `group` → each event's array becomes `[{ "hooks": [handler] }]`: the
+    matcher key is omitted entirely (Command Code). Use it when the host
+    treats `matcher` as a per-tool filter, because a matcher on a tool-less
+    event (Stop, SessionStart) suppresses the hook there.
   - `named` → same wrapped shape as `matcher_group`, but entries live under a
     named group key: `root: "{name}.{event}"`, `name: "agent-hooks"`
     (Antigravity; defaults to `"agent-hooks"` when `name` is omitted). The

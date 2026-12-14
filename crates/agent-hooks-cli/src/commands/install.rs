@@ -899,7 +899,7 @@ fn has_entry_in_shape(
 ) -> bool {
     entries.iter().any(|entry| match shape {
         EntryShape::Flat => entry.get("hooks").is_none() && handler_matches(entry, handler),
-        EntryShape::MatcherGroup | EntryShape::Named => entry
+        EntryShape::MatcherGroup | EntryShape::Group | EntryShape::Named => entry
             .get("hooks")
             .and_then(|h| h.as_array())
             .is_some_and(|hooks| hooks.iter().any(|h| handler_matches(h, handler))),
@@ -1034,6 +1034,9 @@ fn op_json_hooks(
         let event_shape = event_entry_shape(manifest, version, entry_shape, host_event);
         let wrapped = match event_shape {
             EntryShape::Flat => handler.clone(),
+            EntryShape::Group => serde_json::json!({
+                "hooks": [handler.clone()]
+            }),
             EntryShape::MatcherGroup | EntryShape::Named => serde_json::json!({
                 "matcher": "*",
                 "hooks": [handler.clone()]
@@ -1219,7 +1222,10 @@ fn op_toml_hooks(
             &doc,
             &target,
             &root.replace("{event}", host_event),
-            matches!(event_shape, EntryShape::MatcherGroup | EntryShape::Named),
+            matches!(
+                event_shape,
+                EntryShape::MatcherGroup | EntryShape::Group | EntryShape::Named
+            ),
         )?;
     }
     let mut out = doc.to_string();
@@ -1244,6 +1250,12 @@ fn op_toml_hooks(
             // form still beats a table jcode-style harnesses can't parse.
             EntryShape::Command => {
                 out.push_str(&format!("{} = \"{}\"\n", dotted, toml_escape(command)));
+            }
+            EntryShape::Group => {
+                out.push_str(&format!("[[{}]]\n", dotted));
+                out.push_str(&format!("[[{}.hooks]]\n", dotted));
+                out.push_str(&handler);
+                out.push('\n');
             }
             EntryShape::MatcherGroup | EntryShape::Named => {
                 out.push_str(&format!("[[{}]]\nmatcher = \"*\"\n", dotted));
@@ -3281,6 +3293,100 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         )
         .expect("reinstall");
         assert_eq!(added2, 0);
+    }
+
+    /// Command Code's `matcher` is a regex tested against the tool display
+    /// name, and any matcher on a tool-less event (Stop, SessionStart)
+    /// suppresses the hook. Its install must therefore write groups with no
+    /// `matcher` key at all — for every event, including the tool ones.
+    #[test]
+    fn command_code_installs_groups_without_matcher() {
+        let mut manifest = AdapterManifest::load_embedded()
+            .into_iter()
+            .find(|m| m.id == "command-code")
+            .expect("command-code builtin manifest");
+        let version = manifest.default_version().to_string();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("settings.json");
+
+        let Some(InstallOp::JsonHooks {
+            create,
+            root,
+            entry_shape,
+            name,
+            fixed_fields,
+            entry: entry_tpl,
+            dedupe,
+            entry_overrides,
+            ..
+        }) = manifest
+            .versions
+            .get_mut(&version)
+            .expect("version")
+            .install
+            .pop()
+        else {
+            panic!("command-code installs via json_hooks");
+        };
+        assert_eq!(entry_shape, EntryShape::Group);
+        let paths = vec![target.to_string_lossy().into_owned()];
+        let ctx = Ctx {
+            binary: Path::new("/usr/local/bin/agent-hooks"),
+            sockets: &[],
+            context_cmd: None,
+            origin: None,
+            adapter_version: None,
+            stage_dir: None,
+        };
+
+        let install = || {
+            op_json_hooks(
+                &manifest,
+                &version,
+                &paths,
+                create,
+                &root,
+                entry_shape,
+                name.as_deref(),
+                fixed_fields.as_ref(),
+                &entry_tpl,
+                dedupe.as_deref(),
+                &entry_overrides,
+                &ctx,
+                true,
+            )
+            .expect("install")
+        };
+        let (added, touched) = install();
+        assert_eq!(added, 4);
+        assert!(touched);
+
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).expect("read")).expect("json");
+        for ev in ["SessionStart", "PreToolUse", "PostToolUse", "Stop"] {
+            let arr = doc["hooks"][ev]
+                .as_array()
+                .unwrap_or_else(|| panic!("{ev} array"));
+            assert_eq!(arr.len(), 1, "{ev}");
+            assert!(
+                arr[0].get("matcher").is_none(),
+                "{ev} must not carry a matcher key"
+            );
+            assert!(
+                arr[0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("hook command-code --event {ev}")),
+                "{ev} command"
+            );
+        }
+        // Gate events get the daemon hold budget; everything else stays at
+        // the installer default.
+        assert_eq!(doc["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 600);
+        assert_eq!(doc["hooks"]["Stop"][0]["hooks"][0]["timeout"], 30);
+
+        // Idempotent: a second run finds every entry in shape and writes nothing.
+        assert_eq!(install().0, 0);
     }
 
     /// Heals configs written by the pre-fix installer: same command wrapped

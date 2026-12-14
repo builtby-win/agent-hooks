@@ -10,7 +10,7 @@ One binary, two core jobs and one optional extra:
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] & U["Cursor"] & X["Codex"] & M["+ 16 more"] --> AH["agent-hooks shim\nper-harness dialect in/out"]
+    C["Claude Code"] & U["Cursor"] & X["Codex"] & M["+ 18 more"] --> AH["agent-hooks shim\nper-harness dialect in/out"]
     AH --> N["normalized AgentEvent\nSessionStart · PreToolUse · Stop"]
     N --> L["local hooks<br/>no daemon"]
     N --> D["daemon<br/>JSON-RPC stream"]
@@ -20,7 +20,7 @@ flowchart LR
     class AH core
 ```
 
-**You do not need the daemon.** The shim plus local hooks (`~/.agent-hooks/hooks.json`) is the product: same file across all 19 harnesses, with hold-and-ask, allow/deny, context injection and status all available to a hook command. An app integrates by registering its own command there; see [Embedding agent-hooks in an app](docs/embedding.md). Add the daemon only for the three cases above.
+**You do not need the daemon.** The shim plus local hooks (`~/.agent-hooks/hooks.json`) is the product: same file across all 21 harnesses, with hold-and-ask, allow/deny, context injection and status all available to a hook command. An app integrates by registering its own command there; see [Embedding agent-hooks in an app](docs/embedding.md). Add the daemon only for the three cases above.
 
 ---
 
@@ -54,6 +54,7 @@ Source of truth: `crates/agent-hooks-adapters/builtin/*/adapter.json`. `agent-ho
 | Amp | `amp` (`ampcode`, `sourcegraph-amp`, `sourcegraph_amp`) | `~/.config/amp/plugins` | `stage_assets` | Verified (0.0.1792772906-g2aa9bd) |
 | Claude Code | `claude-code` (`claude`, `anthropic`, `claude_code`) | `~/.claude/settings.json`, `.claude/settings.json` | `json_hooks, matcher_group` | Verified (2.1.322) |
 | Codex | `codex` (`openai-codex`, `codex-cli`) | `~/.codex/hooks.json`, `.codex/hooks.json` | `json_hooks, matcher_group` | Verified (0.166.0) |
+| Command Code | `command-code` (`commandcode`, `command_code`, `cmd`) | `~/.commandcode/settings.json`, `.commandcode/settings.json` | `json_hooks, group` | Verified (1.96.1) |
 | Cursor | `cursor` (`cursor-agent`, `cursor-cli`) | `~/.cursor/hooks.json`, `.cursor/hooks.json` | `json_hooks, flat` | Verified (2026.09.02) |
 | Factory Droid | `droid` (`factory-droid`, `factory_droid`, `factory`) | `~/.factory/hooks.json`, `.factory/hooks.json` | `json_hooks, matcher_group` | Docs-only |
 | fx | `fx` (`fx-cli`, `vercel-fx`) | `~/.fx/hooks.json`, `~/.fx/settings.json` | `json_hooks, matcher_group`; `json_edit` | Verified (0.0.20) |
@@ -971,7 +972,7 @@ Per-event quirks go in `extraction_overrides`. Transcript sources include `{"tra
 
 Normalized events may include `flavor_text`: meaningful text from that hook's raw payload, trimmed and limited to 300 Unicode characters. Consumers can display it without interpreting harness-specific keys, including daemon subscribers whose events omit `raw_event`. Missing or blank text is omitted; lifecycle/status labels, session IDs, and arbitrary JSON are not invented as a fallback.
 
-All 19 builtin adapters configure per-hook sources for available prompts, assistant summaries, tool results/descriptions, notifications, or errors. Availability depends on what the native hook actually supplies; docs-only adapters remain unverified against their live harness. pi/OMP forward the latest assistant content from native message lists, and OpenCode forwards chat output parts. Text arrays are joined in order; tool-use, image, and other non-text blocks are ignored.
+All 21 builtin adapters configure per-hook sources for available prompts, assistant summaries, tool results/descriptions, notifications, or errors. Availability depends on what the native hook actually supplies; docs-only adapters remain unverified against their live harness. pi/OMP forward the latest assistant content from native message lists, and OpenCode forwards chat output parts. Text arrays are joined in order; tool-use, image, and other non-text blocks are ignored.
 
 Configure `extraction.flavor_text` for adapter-wide raw paths or override a specific hook:
 
@@ -1073,7 +1074,7 @@ Unspecified keys fall back to defaults. Legacy plain-string entries (`["ask"]`) 
 
 Six ops cover every known harness; future harnesses get parameters, not new ops.
 
-- `json_hooks` — write hook entries into a JSON config. `paths` (first existing wins for read, all written), `create: true`, `root` (dotted path with `{event}` = **host** event name), `entry_shape`: `flat` (Cursor: handler objects directly) | `matcher_group` (Claude/Codex: `[{matcher: "*", hooks: [handler]}]`, matcher always `"*"`) | `named` (Antigravity: same wrap under a `{name}` group with `enabled: true`). The entry's `command` is overwritten with the canonical binary-aware command unless the template embeds `{command}`; `{event}` interpolates anywhere. `entry_overrides` per host event (timeouts). `dedupe: command_subset` = idempotent reinstall; stale same-harness-or-alias entries pruned, foreign entries untouched. One poisoned event node warns and skips that event only. Honest rewrite semantics: configs parse JSONC (comments/trailing commas tolerated) and are rewritten pretty-printed via temp-file + rename — keys and values preserved, comments dropped on files we touch, unparseable files skipped with a warning and left byte-identical.
+- `json_hooks` — write hook entries into a JSON config. `paths` (first existing wins for read, all written), `create: true`, `root` (dotted path with `{event}` = **host** event name), `entry_shape`: `flat` (Cursor: handler objects directly) | `matcher_group` (Claude/Codex: `[{matcher: "*", hooks: [handler]}]`, matcher always `"*"`) | `group` (Command Code: `[{hooks: [handler]}]`, matcher key omitted so tool-less events still fire) | `named` (Antigravity: same wrap under a `{name}` group with `enabled: true`). The entry's `command` is overwritten with the canonical binary-aware command unless the template embeds `{command}`; `{event}` interpolates anywhere. `entry_overrides` per host event (timeouts). `dedupe: command_subset` = idempotent reinstall; stale same-harness-or-alias entries pruned, foreign entries untouched. One poisoned event node warns and skips that event only. Honest rewrite semantics: configs parse JSONC (comments/trailing commas tolerated) and are rewritten pretty-printed via temp-file + rename — keys and values preserved, comments dropped on files we touch, unparseable files skipped with a warning and left byte-identical.
 - `toml_hooks` — same shapes into TOML (`[[hooks.PreToolUse]]`), comment-preserving via `toml_edit` (JCode, Codex `config.toml` style).
 - `toml_list_hooks` — flat array-of-tables rows (`[[hooks]]`, one per installed host event) for harnesses with no per-event key. `list_key` names the array (`hooks`), `entry` is the row template (`{event}`/`{command}` interpolate; the row `command` is always the canonical installer command), `entry_overrides` merge per key (Mistral's per-event `type`). Appends under an `# Added by agent-hooks` marker; reinstalls are no-ops via the installer-command check; uninstall removes only rows carrying our command, preserving foreign rows/comments. Kimi rows must use only the four documented keys (`event`, `matcher`, `command`, `timeout`); Mistral rows use `name` for project/user dedupe.
 - `stage_assets` — write bundled files byte-identical into `stage_dir` (`embedded` = `builtin/<id>/assets/<key>` baked into the binary, or inline `template`; no placeholder substitution — bridges discover socket/binary at runtime). `managed_marker` (a source comment, never applied to `.json`) tags our files so `status`/`uninstall` recognize them in shared plugin dirs. Covers OpenCode drop-ins and the omp bridge.

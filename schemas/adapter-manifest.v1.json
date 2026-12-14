@@ -142,7 +142,7 @@
         "lifecycle": { "$ref": "#/$defs/LifecycleRef" },
         "capability": { "$ref": "#/$defs/Capability" },
         "install": { "type": "boolean", "default": true },
-        "entry_shape": { "type": "string", "enum": ["flat", "matcher_group", "named", "command"] },
+        "entry_shape": { "type": "string", "enum": ["flat", "matcher_group", "group", "named", "command"] },
         "demote_when_subagent": { "type": "boolean", "default": false },
         "question_prompt": { "type": "string", "enum": ["question", "permission", "none"] },
         "demote_when": {
@@ -291,7 +291,7 @@
     },
     "EntryShape": {
       "type": "string",
-      "enum": ["flat", "matcher_group", "named"]
+      "enum": ["flat", "matcher_group", "group", "named"]
     },
     "EditMode": {
       "type": "string",

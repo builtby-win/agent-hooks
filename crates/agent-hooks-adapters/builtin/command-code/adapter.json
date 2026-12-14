@@ -1,0 +1,119 @@
+{
+  "id": "command-code",
+  "display_name": "Command Code",
+  "aliases": ["commandcode", "command_code", "cmd"],
+  "default_version": "v1",
+  "detect": {
+    "harness_hint": ["command-code", "commandcode", "command_code", "cmd"],
+    "payload_keys_any": [
+      ["tool_display_name", "tool_use_id"],
+      ["tool_display_name", "permission_mode"],
+      ["tool_display_name"]
+    ],
+    "event_names": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"]
+  },
+  "presence": {
+    "paths": ["~/.commandcode"],
+    "binaries": ["cmd"]
+  },
+  "versions": {
+    "v1": {
+      "verified_against": "1.96.1",
+      "agent_cli": {
+        "executables": ["cmd"],
+        "documentation": ["https://commandcode.ai/docs/reference/cli"],
+        "recipe_source": "cmd --help (Command Code 1.96.1)",
+        "resume": {"argv": ["cmd", "--session", "{session_ref}"], "session_ref": "id"},
+        "start": {"argv": ["cmd", "{prompt}"]},
+        "exec": {"argv": ["cmd", "-p", "{prompt}"]},
+        "model_args": ["--model", "{model}"],
+        "yolo_args": ["--yolo"]
+      },
+      "install": [
+        {
+          "op": "json_hooks",
+          "paths": ["~/.commandcode/settings.json", ".commandcode/settings.json"],
+          "create": true,
+          "root": "hooks.{event}",
+          "entry_shape": "group",
+          "entry": {
+            "type": "command",
+            "command": "agent-hooks hook command-code --event {event}",
+            "timeout": 30
+          },
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600}
+          }
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "PreToolUse": {"lifecycle": "PreToolUse", "capability": "gate", "verdicts": ["allow", "deny"], "question_prompt": "none"},
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "Stop": {"lifecycle": "Stop", "capability": "continue"}
+      },
+      "extraction": {
+        "session_id": ["session_id"],
+        "cwd": ["cwd"],
+        "tool_name": ["tool_name"],
+        "tool_input": ["tool_input"],
+        "tool_output": ["tool_response"],
+        "tool_call_id": ["tool_use_id"]
+      },
+      "extraction_overrides": {
+        "SessionStart": {
+          "flavor_text": ["source"]
+        },
+        "PreToolUse": {
+          "flavor_text": ["tool_input.command", "tool_input.absolute_path", "tool_input.file_path"]
+        },
+        "PostToolUse": {
+          "flavor_text": ["tool_response"]
+        }
+      },
+      "response": {
+        "mode": "json",
+        "inject": {
+          "SessionStart": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}},
+          "PreToolUse": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}},
+          "PostToolUse": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}}
+        },
+        "gate": {
+          "allow": {"hookSpecificOutput": {"hookEventName": "{event}", "permissionDecision": "allow"}},
+          "deny": {"hookSpecificOutput": {"hookEventName": "{event}", "permissionDecision": "deny", "permissionDecisionReason": "{reason?}"}}
+        },
+        "observe": {},
+        "continue": {
+          "continue": {"decision": "block", "reason": "{reason}"},
+          "stop": {}
+        }
+      },
+      "unavailable": [
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "TurnStart",
+        "TurnEnd",
+        "PreCompact",
+        "PostCompact",
+        "Interrupt",
+        "PostToolBatch",
+        "PreLLMCall",
+        "PostLLMCall",
+        "StopFailure",
+        "ToolUseStart"
+      ],
+      "notes": {
+        "post_install": [
+          "Command Code reads hooks from ~/.commandcode/settings.json (always) and .commandcode/settings.json (only after the folder is trusted: run `cmd --trust` or answer the trust prompt). Restart Command Code to load hooks.",
+          "Hooks are skipped entirely in plan mode. The host only emits hook events for shell, read, write, and edit tool calls."
+        ]
+      }
+    }
+  }
+}

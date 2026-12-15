@@ -35,7 +35,7 @@
         "model_args": ["--model", "{model}"],
         "yolo_args": ["--yolo"]
       },
-      "verified_against": "0.166.0",
+      "verified_against": "0.177.4",
       "install": [
         {
           "op": "json_hooks",

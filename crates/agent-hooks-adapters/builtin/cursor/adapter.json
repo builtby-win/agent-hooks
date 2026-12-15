@@ -32,7 +32,7 @@
   },
   "versions": {
     "v1": {
-      "verified_against": "2026.09.02",
+      "verified_against": "2026.11.13-eacade1",
       "agent_cli": {
         "executables": ["cursor-agent", "cursor-agent.cmd"],
         "documentation": ["https://docs.cursor.com/cli/reference"],

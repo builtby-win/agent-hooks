@@ -33,7 +33,7 @@
   },
   "versions": {
     "v1": {
-      "verified_against": "0.0.1792772906-g2aa9bd",
+      "verified_against": "0.0.1797033668-g03c7eb",
       "agent_cli": {
         "executables": ["amp"],
         "documentation": ["https://ampcode.com/manual"],
@@ -224,7 +224,10 @@
       "ignore_cwd_patterns": [".config/amp/plugins"],
       "unavailable": ["PostToolUseFailure", "TurnStart"],
       "notes": {
-        "post_install": ["Restart amp to load ~/.config/amp/plugins/agent-hooks.ts"]
+        "post_install": [
+          "Restart amp to load ~/.config/amp/plugins/agent-hooks.ts",
+          "The bundled plugin registers session.start, agent.start, tool.call, tool.result, and agent.end only; it does not emit SessionEnd, so session-close is not observable from the plugin today."
+        ]
       }
     }
   }

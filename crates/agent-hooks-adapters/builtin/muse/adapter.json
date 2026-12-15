@@ -48,7 +48,7 @@
         "model_aliases": ["muse-spark-1.3", "muse-wonder-1.0", "muse-spark-1.2"],
         "yolo_args": ["--yolo"]
       },
-      "verified_against": "1.4.15",
+      "verified_against": "1.4.28",
       "events": {
         "Interrupt": {
           "capability": "observe",
@@ -387,7 +387,8 @@
           "Project hooks (.muse/hooks.json) run only after you trust the project folder; user hooks need no separate trust step. A malformed project hooks file contributes no handlers (startup warns); a malformed user settings hooks block warns and runs without hooks.",
           "Muse discovers and validates hooks at session startup: start a new session to reload. There is no per-hook trust command.",
           "Interrupt and ToolUseStart install as async fire-and-forget observe hooks (synchronous cancellation hooks are not admitted).",
-          "PostToolBatch and StopFailure are staged schema values and remain production-dark in muse-bin-1.4.6 (binary strings); they are mapped per contract but may never fire until downstream runtime acceptance lands."
+          "PostToolBatch and StopFailure are staged schema values and remain production-dark in muse-bin-1.4.6 (binary strings); they are mapped per contract but may never fire until downstream runtime acceptance lands.",
+          "Live verification against 1.4.28 used the echo provider (the Meta provider returned billing error 402): session lifecycle and UserPromptSubmit denial were exercised, but echo never calls tools, so PreToolUse/PermissionRequest tool approval and question paths remain unverified live."
         ]
       },
       "response": {

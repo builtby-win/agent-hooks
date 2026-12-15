@@ -256,7 +256,7 @@
       },
       "notes": {
         "post_install": [
-          "permissionRequest, preToolUse gating, and ask_user question lifting are docs-only (unverified): built from GitHub's hooks reference, not yet exercised against a live Copilot CLI.",
+          "permissionRequest and preToolUse gating are live-verified on Copilot CLI 1.0.17; ask_user question lifting remains unverified (live ask_user sends a flat {question, choices} PreToolUse payload that lifts no questions, so the native dialog stays in control).",
           "preToolUse command hooks are fail-closed on error but fail-open on timeout; an allow on a sandbox-bypass request does not pre-approve the escape (only deny propagates), so the user is still prompted.",
           "Under cloud agent there is no user: ask becomes deny and ask_user produces no useful result."
         ]

@@ -168,11 +168,42 @@ struct PingInfo {
     history_enabled: bool,
 }
 
-fn ping_daemon(socket_path: &Path) -> anyhow::Result<PingInfo> {
-    if cfg!(windows) {
-        anyhow::bail!("windows named pipe check not yet implemented");
+fn parse_ping_response(bytes: &[u8]) -> PingInfo {
+    if bytes.is_empty() {
+        return PingInfo {
+            version: None,
+            history_enabled: false,
+        };
     }
+    let resp_str = String::from_utf8_lossy(bytes);
+    let val: serde_json::Value =
+        serde_json::from_str(resp_str.trim()).unwrap_or(serde_json::Value::Null);
+    let result = val.get("result");
+    PingInfo {
+        version: result
+            .and_then(|r| r.get("version"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        history_enabled: result
+            .and_then(|r| r.get("history_enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    }
+}
 
+fn ping_request_bytes() -> Vec<u8> {
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ping",
+        "params": {}
+    });
+    let mut payload = req.to_string();
+    payload.push('\n');
+    payload.into_bytes()
+}
+
+fn ping_daemon(socket_path: &Path) -> anyhow::Result<PingInfo> {
     #[cfg(unix)]
     {
         use std::io::{Read, Write};
@@ -186,42 +217,44 @@ fn ping_daemon(socket_path: &Path) -> anyhow::Result<PingInfo> {
             .set_write_timeout(Some(Duration::from_millis(500)))
             .ok();
 
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "ping",
-            "params": {}
-        });
-        let mut payload = req.to_string();
-        payload.push('\n');
-        stream.write_all(payload.as_bytes())?;
+        stream.write_all(&ping_request_bytes())?;
         stream.flush()?;
 
         let mut buf = vec![0u8; 4096];
         let n = stream.read(&mut buf)?;
-        if n == 0 {
-            return Ok(PingInfo {
-                version: None,
-                history_enabled: false,
-            });
-        }
-        let resp_str = String::from_utf8_lossy(&buf[..n]).to_string();
-        let val: serde_json::Value =
-            serde_json::from_str(resp_str.trim()).unwrap_or(serde_json::Value::Null);
-        let result = val.get("result");
-        Ok(PingInfo {
-            version: result
-                .and_then(|r| r.get("version"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
-            history_enabled: result
-                .and_then(|r| r.get("history_enabled"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        })
+        Ok(parse_ping_response(&buf[..n]))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use interprocess::local_socket::prelude::*;
+        use interprocess::local_socket::{GenericFilePath, ToFsName};
+        use std::io::{Read, Write};
+
+        let raw = socket_path.to_string_lossy().into_owned();
+        let name = raw
+            .as_str()
+            .to_fs_name::<GenericFilePath>()
+            .map_err(|e| anyhow::anyhow!("invalid pipe name: {e}"))?;
+        let mut stream = interprocess::local_socket::Stream::connect(name)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        stream.write_all(&ping_request_bytes())?;
+        stream.flush()?;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 4096];
+            let res = stream.read(&mut buf).map(|n| buf[..n].to_vec());
+            let _ = tx.send(res);
+        });
+        match rx.recv_timeout(std::time::Duration::from_millis(800)) {
+            Ok(Ok(bytes)) => Ok(parse_ping_response(&bytes)),
+            Ok(Err(e)) => Err(anyhow::anyhow!(e)),
+            Err(_) => anyhow::bail!("timed out waiting for daemon ping reply"),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = socket_path;
         anyhow::bail!("unsupported platform")
@@ -378,7 +411,24 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
 fn binary_on_user_path(name: &str) -> bool {
     crate::paths::user_cli_dirs()
         .iter()
-        .any(|dir| dir.join(name).is_file())
+        .any(|dir| binary_in_dir(dir, name).is_some())
+}
+
+fn binary_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let cand = dir.join(name);
+    if is_executable_file(&cand) {
+        return Some(cand);
+    }
+    #[cfg(windows)]
+    {
+        for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+            let with_ext = dir.join(format!("{name}{ext}"));
+            if with_ext.is_file() {
+                return Some(with_ext);
+            }
+        }
+    }
+    None
 }
 
 /// Count staged asset files that look managed (marker or agent-hooks
@@ -741,10 +791,10 @@ fn parse_hook_command(cmd: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Minimal shell-word split honoring single/double quotes. Backslashes only
-/// escape adjacent whitespace/quotes (Windows paths stay intact).
+/// escape adjacent whitespace/quotes (Windows paths and `\\.\pipe\...` stay intact).
 fn shell_split(cmd: &str) -> Vec<String> {
     fn escapable(c: char) -> bool {
-        c.is_whitespace() || c == '"' || c == '\'' || c == '\\'
+        c.is_whitespace() || c == '"' || c == '\''
     }
     let mut tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -837,16 +887,8 @@ fn is_executable_path(path: &Path) -> bool {
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        let cand = dir.join(name);
-        if is_executable_file(&cand) {
-            return Some(cand);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
+        if let Some(found) = binary_in_dir(&dir, name) {
+            return Some(found);
         }
     }
     None
@@ -896,6 +938,17 @@ fn same_path_canon(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_named_pipe_socket_survives_shell_split_intact() {
+        let (binary, sockets) = parse_hook_command(
+            r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe hook claude-code --event Stop --socket \\.\pipe\agent-hooks",
+        )
+        .unwrap();
+        assert_eq!(binary, r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe");
+        assert_eq!(sockets, [r"\\.\pipe\agent-hooks"]);
+        assert!(socket_mismatch_warning(&sockets, Path::new(r"\\.\pipe\agent-hooks")).is_none());
+    }
 
     #[test]
     fn a_command_with_two_sockets_reports_both() {

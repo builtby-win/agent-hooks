@@ -8,7 +8,9 @@
 //! milliseconds, falling back to the CLI command when `config.yaml` has an
 //! unexpected shape.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 pub(crate) struct HermesPluginState {
     pub(crate) enabled: bool,

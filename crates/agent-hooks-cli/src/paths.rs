@@ -96,25 +96,43 @@ pub fn expand_op_path(raw: &str) -> PathBuf {
 
 /// `PATH` entries followed by standard user-installed CLI directories that GUI
 /// apps often omit (`.local/bin`, `.bun/bin`, `.cargo/bin`, `Library/pnpm`,
-/// Homebrew).
+/// Homebrew, and Windows WinGet/npm/local app shims).
 pub fn user_cli_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        for rel in [".local/bin", ".bun/bin", ".cargo/bin", "Library/pnpm"] {
-            let dir = home.join(rel);
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let dir = PathBuf::from(sys_dir);
+    let mut push_unique = |dir: PathBuf| {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
+    };
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home);
+        for rel in [".local/bin", ".bun/bin", ".cargo/bin", "Library/pnpm"] {
+            push_unique(home.join(rel));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local);
+            for rel in [
+                r"Microsoft\WinGet\Links",
+                r"agy\bin",
+                "cursor-agent",
+                r"Programs\cursor\resources\app\bin",
+                r"Programs\Microsoft VS Code\bin",
+            ] {
+                push_unique(local.join(rel));
+            }
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            push_unique(PathBuf::from(roaming).join("npm"));
+        }
+    }
+    #[cfg(not(windows))]
+    for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        push_unique(PathBuf::from(sys_dir));
     }
     dirs
 }

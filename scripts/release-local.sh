@@ -9,6 +9,9 @@
 #   x86_64/aarch64-unknown-linux-musl              cargo-zigbuild (static, any distro)
 #   x86_64/aarch64-pc-windows-msvc                 scripts/build-windows.sh (cargo-xwin, no CI)
 #
+# After publishing it also has the Windows VM host build the tag and refresh the VM's
+# shared folder (scripts/release-windows-remote.sh); --no-windows-host skips that.
+#
 # Output: dist/agent-hooks-<target>.tar.gz + .sha256 (gitignored), each holding
 # agent-hooks-<target>/{agent-hooks,README.md,LICENSE-*}. These names are the
 # contract install.sh, install.ps1 and the npm/PyPI packers rely on.
@@ -26,11 +29,13 @@ UNIVERSAL=universal-apple-darwin
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tag="v$version"
 upload=1
+windows_host=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) tag="$2"; shift 2 ;;
     --no-upload) upload=0; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --no-windows-host) windows_host=0; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -129,4 +134,9 @@ done
 [ "$missing" = 0 ] || { echo "release $tag left as draft" >&2; exit 1; }
 
 gh release edit "$tag" --draft=false
+if [ "$windows_host" = 1 ]; then
+  # The release is already public, so an unreachable box must not fail it.
+  scripts/release-windows-remote.sh --tag "$tag" \
+    || echo "WARNING: Windows host build failed; rerun scripts/release-windows-remote.sh --tag $tag" >&2
+fi
 echo "published $tag with ${#expected[@]} assets. Publish the SDKs: gh workflow run sdk-publish.yml -f tag=$tag"

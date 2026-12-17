@@ -129,6 +129,7 @@ impl Default for AgentHooksDaemon {
 
 /// Resolves when stdin hits EOF or errors; any bytes written to it are ignored. A plain thread,
 /// not tokio's blocking pool, so a read still parked at shutdown cannot stall runtime drop.
+#[cfg(unix)]
 fn watch_stdin_eof() -> tokio::sync::oneshot::Receiver<()> {
     use std::io::Read;
     let (tx, rx) = tokio::sync::oneshot::channel();

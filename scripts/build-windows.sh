@@ -40,8 +40,9 @@ for t in "${TARGETS[@]}"; do
   cargo xwin build --release --locked -p "$PACKAGE" --target "$t"
 
   exe="$target_dir/$t/release/$BIN.exe"
-  want=$([ "${t%%-*}" = aarch64 ] && echo Aarch64 || echo x86-64)
-  file "$exe" | grep -q "PE32+ executable.*$want" || { echo "$exe is not a Windows $want binary" >&2; exit 1; }
+  # libmagic says "ARM64", some `file` builds say "Aarch64".
+  want=$([ "${t%%-*}" = aarch64 ] && echo '(Aarch64|ARM64)' || echo 'x86-64')
+  [[ $(file "$exe") =~ PE32\+\ executable.*$want ]] || { echo "$exe is not a Windows ${t%%-*} binary" >&2; exit 1; }
   # The version is embedded as a plain string (clap); this catches a stale target dir.
   grep -aq "$version" "$exe" || { echo "$exe does not contain version $version" >&2; exit 1; }
 

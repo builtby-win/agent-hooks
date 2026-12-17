@@ -26,7 +26,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-origin=$(git remote get-url origin)
+# The box has no GitHub SSH key; the repo is cloned over https.
+origin=$(git remote get-url origin | sed -E 's#^git@github\.com:#https://github.com/#')
 echo "building $tag on $host"
 ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" bash -s -- "$tag" "$origin" <<'REMOTE'
 set -euo pipefail

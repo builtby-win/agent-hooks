@@ -8,24 +8,37 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Approval state for a harness that makes the user approve hooks before it
+/// runs them. Harnesses without that gate carry no `HookTrust` and count as trusted.
 #[derive(Debug, serde::Serialize)]
-pub struct CodexTrust {
+pub struct HookTrust {
     pub hooks_path: String,
     pub config_path: String,
-    /// Our hooks Codex will not run until approved.
-    pub untrusted: Vec<UntrustedHook>,
+    /// What the user does to approve the pending hooks.
+    pub how_to_approve: &'static str,
+    /// Our hooks the harness will not run until approved.
+    pub pending: Vec<PendingHook>,
+    /// Set when the state could not be read; `pending` is then unknown, not empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl HookTrust {
+    pub fn trusted(&self) -> bool {
+        self.pending.is_empty()
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
-pub struct UntrustedHook {
+pub struct PendingHook {
     pub key: String,
     pub event: String,
-    pub reason: UntrustedReason,
+    pub reason: PendingReason,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum UntrustedReason {
+pub enum PendingReason {
     /// Never approved.
     Missing,
     /// Approved earlier, but the hook definition changed since.
@@ -39,30 +52,47 @@ fn codex_home() -> PathBuf {
         .unwrap_or_else(|| crate::paths::expand_tilde("~/.codex"))
 }
 
-/// `None` when Codex has no hooks file or it cannot be parsed.
-pub fn check(is_ours: impl Fn(&str) -> bool) -> Option<CodexTrust> {
+/// `None` when Codex has no hooks file.
+pub fn check(is_ours: impl Fn(&str) -> bool) -> Option<HookTrust> {
     let home = codex_home();
     let hooks_path = home.join("hooks.json");
     let config_path = home.join("config.toml");
-    let hooks: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&hooks_path).ok()?).ok()?;
-    let state = std::fs::read_to_string(&config_path)
-        .ok()
-        .and_then(|s| s.parse::<toml_edit::Document>().ok());
-    let untrusted = untrusted_hooks(&hooks, &hooks_path, state.as_ref(), is_ours);
-    Some(CodexTrust {
+    let mut trust = HookTrust {
         hooks_path: hooks_path.display().to_string(),
         config_path: config_path.display().to_string(),
-        untrusted,
-    })
+        how_to_approve: "Open codex in a terminal, run /hooks and trust the listed hooks",
+        pending: Vec::new(),
+        error: None,
+    };
+    let raw = std::fs::read_to_string(&hooks_path).ok()?;
+    let hooks: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(h) => h,
+        Err(e) => {
+            trust.error = Some(format!("hooks.json unreadable: {e}"));
+            return Some(trust);
+        }
+    };
+    let state = match std::fs::read_to_string(&config_path) {
+        Ok(s) => match s.parse::<toml_edit::Document>() {
+            Ok(doc) => Some(doc),
+            Err(e) => {
+                trust.error = Some(format!("config.toml unreadable: {e}"));
+                return Some(trust);
+            }
+        },
+        // No config yet: nothing has been approved.
+        Err(_) => None,
+    };
+    trust.pending = pending_hooks(&hooks, &hooks_path, state.as_ref(), is_ours);
+    Some(trust)
 }
 
-fn untrusted_hooks(
+fn pending_hooks(
     hooks: &serde_json::Value,
     hooks_path: &Path,
     config: Option<&toml_edit::Document>,
     is_ours: impl Fn(&str) -> bool,
-) -> Vec<UntrustedHook> {
+) -> Vec<PendingHook> {
     let mut out = Vec::new();
     let Some(events) = hooks.get("hooks").and_then(|h| h.as_object()) else {
         return out;
@@ -94,16 +124,16 @@ fn untrusted_hooks(
                     .and_then(|v| v.as_bool())
                     == Some(false)
                 {
-                    Some(UntrustedReason::Disabled)
+                    Some(PendingReason::Disabled)
                 } else {
                     match stored {
-                        None => Some(UntrustedReason::Missing),
+                        None => Some(PendingReason::Missing),
                         Some(h) if h == trust_hash(&event, group, hook) => None,
-                        Some(_) => Some(UntrustedReason::Changed),
+                        Some(_) => Some(PendingReason::Changed),
                     }
                 };
                 if let Some(reason) = reason {
-                    out.push(UntrustedHook { key, event: event.clone(), reason });
+                    out.push(PendingHook { key, event: event.clone(), reason });
                 }
             }
         }
@@ -214,16 +244,16 @@ mod tests {
         let ours = |c: &str| c.contains("agent-hooks") || c.contains("orca");
 
         let trusted = config_for(&hooks, path, false);
-        let r = untrusted_hooks(&hooks, path, Some(&trusted), ours);
+        let r = pending_hooks(&hooks, path, Some(&trusted), ours);
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].event.as_str(), r[0].reason), ("stop", UntrustedReason::Missing));
+        assert_eq!((r[0].event.as_str(), r[0].reason), ("stop", PendingReason::Missing));
 
         let stale = config_for(&hooks, path, true);
-        let r = untrusted_hooks(&hooks, path, Some(&stale), ours);
-        assert!(r.iter().any(|h| h.event == "interrupt" && h.reason == UntrustedReason::Changed));
+        let r = pending_hooks(&hooks, path, Some(&stale), ours);
+        assert!(r.iter().any(|h| h.event == "interrupt" && h.reason == PendingReason::Changed));
 
         // Foreign hooks are not ours to report.
-        let r = untrusted_hooks(&hooks, path, None, |c| c.contains("agent-hooks"));
+        let r = pending_hooks(&hooks, path, None, |c| c.contains("agent-hooks"));
         assert_eq!(r.len(), 1);
     }
 }

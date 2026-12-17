@@ -38,9 +38,12 @@ struct HarnessStatus {
     /// install order. A reinstall that must keep them passes each back.
     embedded_sockets: Vec<String>,
     warnings: Vec<String>,
-    /// Codex only: our hooks Codex will skip until the user approves them.
+    /// False while the harness skips our hooks until the user approves them.
+    /// True when everything is approved or the harness has no approval step.
+    trusted: bool,
+    /// Present only for harnesses with an approval step.
     #[serde(skip_serializing_if = "Option::is_none")]
-    codex_trust: Option<super::codex_trust::CodexTrust>,
+    trust: Option<super::codex_trust::HookTrust>,
 }
 pub fn run(args: StatusArgs) -> anyhow::Result<()> {
     let socket_path = args
@@ -112,11 +115,17 @@ pub fn run(args: StatusArgs) -> anyhow::Result<()> {
             h.display_name.clone()
         };
         println!("  {} {} ({}): {}", icon, name, h.id, detail);
-        if let Some(t) = h.codex_trust.as_ref().filter(|t| !t.untrusted.is_empty()) {
-            println!(
-                "    ! {} hook(s) await approval in Codex: open codex and run /hooks",
-                t.untrusted.len()
-            );
+        if let Some(t) = &h.trust {
+            if !h.trusted {
+                println!(
+                    "    ! {} hook(s) await approval: {}",
+                    t.pending.len(),
+                    t.how_to_approve
+                );
+            }
+            if let Some(e) = &t.error {
+                println!("    ! approval state unknown: {e}");
+            }
         }
         if !h.warnings.is_empty() {
             println!(
@@ -368,7 +377,7 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                     .unwrap_or_else(|| "(no install paths)".to_string())
             });
 
-        let codex_trust = if m.id == "codex" && installed {
+        let trust = if m.id == "codex" && installed {
             super::codex_trust::check(|cmd| {
                 super::uninstall::command_is_ours(cmd, &m.id, &m.aliases)
             })
@@ -417,7 +426,8 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                 }
                 warnings
             },
-            codex_trust,
+            trusted: trust.as_ref().is_none_or(|t| t.trusted()),
+            trust,
         });
     }
     out

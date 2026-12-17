@@ -1,6 +1,5 @@
 //! `history backfill` for the antigravity and gemini-cli transcript importers,
 //! through the real binary with a fixture HOME.
-#![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

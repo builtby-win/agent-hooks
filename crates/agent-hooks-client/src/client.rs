@@ -17,6 +17,9 @@ use tokio::sync::mpsc;
 use crate::error::ClientError;
 
 /// One item of the daemon's subscription stream.
+// Items are handed over one at a time and `Event` is nearly all of them:
+// boxing it would add an allocation per event and change every consumer's match.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SubscriptionItem {
     Event(AgentEvent),

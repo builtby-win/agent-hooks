@@ -11,7 +11,13 @@ fn exists(home: &std::path::Path, cwd: &std::path::Path, id: &str) -> bool {
         .args(["status", "--json", "--socket"])
         .arg(home.join("none.sock"))
         .env("HOME", home)
-        .env("PATH", "/usr/bin:/bin")
+        // Isolate from the machine running the tests: no agent binary on PATH
+        // (`agy` in /usr/bin) and no XDG dir pointing at the real user's plugins.
+        .env("PATH", home.join("empty-bin"))
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CACHE_HOME")
         .current_dir(cwd)
         .output()
         .expect("run status");

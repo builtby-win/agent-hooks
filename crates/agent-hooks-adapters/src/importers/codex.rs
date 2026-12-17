@@ -52,7 +52,7 @@ struct Context {
 
 impl TranscriptImporter for CodexImporter {
     fn supported_os(&self) -> &'static [&'static str] {
-        &["macos"]
+        &["macos", "linux", "windows"]
     }
 
     fn discover(&self, home: &Path, since: Option<SystemTime>) -> Vec<PathBuf> {

@@ -30,7 +30,7 @@ pub(crate) struct AmpImporter;
 
 impl TranscriptImporter for AmpImporter {
     fn supported_os(&self) -> &'static [&'static str] {
-        &["macos"]
+        &["macos", "linux"]
     }
 
     fn discover(&self, home: &Path, since: Option<SystemTime>) -> Vec<PathBuf> {

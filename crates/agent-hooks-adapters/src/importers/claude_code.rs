@@ -26,7 +26,7 @@ pub struct ClaudeCodeImporter;
 
 impl TranscriptImporter for ClaudeCodeImporter {
     fn supported_os(&self) -> &'static [&'static str] {
-        &["macos", "linux"]
+        &["macos", "linux", "windows"]
     }
 
     fn discover(&self, home: &Path, since: Option<SystemTime>) -> Vec<PathBuf> {

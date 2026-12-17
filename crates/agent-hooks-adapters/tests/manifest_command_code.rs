@@ -225,6 +225,21 @@ fn command_code_posttooluse_observe_and_context_injection() {
             .and_then(|id| id.native_tool_call_id)
     );
 
+    // A shell call's string `tool_response` is the output preview too.
+    let shell = adapter
+        .parse_event(&make_input("PostToolUse", SHELL_POST_LIVE))
+        .expect("parse shell PostToolUse");
+    match shell.lifecycle {
+        AgentLifecycle::PostToolUse {
+            tool_name,
+            output_preview,
+        } => {
+            assert_eq!(tool_name, "shell_command");
+            assert_eq!(output_preview.as_deref(), Some("ok"));
+        }
+        ref other => panic!("expected PostToolUse, got {other:?}"),
+    }
+
     // Observation events are advisory: no verdict, empty stdout.
     assert_eq!(
         adapter.format_response(&PromptDecision::allow()),

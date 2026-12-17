@@ -3,6 +3,7 @@ use crate::paths::expand_op_path;
 use agent_hooks_adapters::manifest::{AdapterManifest, EditMode, EntryShape, InstallOp};
 use agent_hooks_adapters::traits::normalize_hint;
 use agent_hooks_adapters::AdapterRegistry;
+use agent_hooks_protocol::rpc::DEFAULT_WINDOWS_PIPE_PATH;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -95,9 +96,17 @@ fn resolve_binary_path(explicit: Option<&Path>) -> PathBuf {
 }
 
 /// Shell command that invokes the hook shim. The binary path is double-quoted
-/// when it contains whitespace (`C:\Program Files\...`, `~/My Tools/...`) —
+/// when it contains whitespace (`C:/Program Files/...`, `~/My Tools/...`) —
 /// valid for both POSIX shells and `cmd.exe`. Unchanged otherwise so
 /// reinstalls stay idempotent against previously written entries.
+///
+/// Hosts differ in the shell that runs the command: Claude Code on Windows
+/// uses Git Bash, which eats every backslash outside quotes
+/// (`C:\Users\me\agent-hooks.exe` -> `C:Usersmeagent-hooks.exe`). So drive
+/// paths are written with forward slashes, which `bash`, `cmd.exe`, and
+/// PowerShell all accept, and the default Windows pipe (`\\.\pipe\...`, which
+/// has no spelling all three agree on) is left out: the shim falls back to
+/// it when no `--socket` is given.
 fn hook_command(
     binary: &Path,
     harness: &str,
@@ -108,6 +117,12 @@ fn hook_command(
     adapter_version: Option<&str>,
 ) -> String {
     let mut command = format!("{} hook {} --event {}", shell_path(binary), harness, event);
+    let default_pipe = [PathBuf::from(DEFAULT_WINDOWS_PIPE_PATH)];
+    let sockets = if sockets == default_pipe {
+        &[]
+    } else {
+        sockets
+    };
     for path in sockets {
         command = format!("{} --socket {}", command, shell_path(path));
     }
@@ -139,12 +154,21 @@ fn shell_word(value: &str) -> String {
 /// A path as one shell word: double-quoted only when it contains whitespace,
 /// so whitespace-free paths render exactly as they always have.
 fn shell_path(path: &Path) -> String {
-    let s = path.display().to_string();
+    let mut s = path.display().to_string();
+    if is_windows_drive_path(&s) {
+        s = s.replace('\\', "/");
+    }
     if s.chars().any(char::is_whitespace) {
         format!("\"{}\"", s)
     } else {
         s
     }
+}
+
+/// `C:\...` or `C:/...`.
+fn is_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
 /// Escape a hook command for a TOML basic string. Backslashes in Windows
@@ -2153,7 +2177,44 @@ mod tests {
         );
         assert_eq!(
             cmd,
-            r#""C:\Program Files\agent-hooks\agent-hooks.exe" hook claude-code --event Stop"#
+            r#""C:/Program Files/agent-hooks/agent-hooks.exe" hook claude-code --event Stop"#
+        );
+    }
+
+    /// Git Bash (Claude Code's hook shell) drops backslashes outside quotes;
+    /// the written command must survive an unquoted POSIX word split.
+    #[test]
+    fn hook_command_windows_paths_survive_posix_shell() {
+        let cmd = hook_command(
+            Path::new(r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe"),
+            "claude-code",
+            "SessionEnd",
+            &[PathBuf::from(r"\\.\pipe\agent-hooks")],
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            cmd,
+            "C:/Users/snoolord/.agent-hooks/bin/agent-hooks.exe hook claude-code --event SessionEnd"
+        );
+        assert!(!cmd.contains('\\'));
+    }
+
+    #[test]
+    fn hook_command_keeps_non_default_pipe_socket() {
+        let cmd = hook_command(
+            Path::new("agent-hooks"),
+            "claude-code",
+            "Stop",
+            &[PathBuf::from(r"\\.\pipe\agent-hooks-dev-x")],
+            None,
+            None,
+            None,
+        );
+        assert!(
+            cmd.ends_with(r"--socket \\.\pipe\agent-hooks-dev-x"),
+            "{cmd}"
         );
     }
 

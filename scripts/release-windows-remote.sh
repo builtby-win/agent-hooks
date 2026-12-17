@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the Windows release on the Linux box that hosts the Windows VM and drop it
-# into the VM's shared folder, so the VM runs exactly the version just released.
+# Build the Windows release on the Linux box that hosts the Windows VM, drop the x64
+# build into the VM's shared folder (so the VM runs exactly the released version) and
+# copy both Windows zips back into dist/win/ for release-local.sh to upload.
 #
 #   scripts/release-windows-remote.sh [--tag vX.Y.Z] [--host user@host]
 #
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --tag) tag="$2"; shift 2 ;;
     --host) host="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -37,7 +38,7 @@ dir="$HOME/builtby.win/agent-hooks-release"
 cd "$dir"
 git fetch --quiet --force --tags origin
 git checkout --quiet --force --detach "$tag"
-scripts/build-windows.sh x86_64-pc-windows-msvc
+scripts/build-windows.sh
 
 t=x86_64-pc-windows-msvc
 share="$HOME/Windows/b2v"
@@ -48,3 +49,12 @@ mv -f "$share/agent-hooks.exe.partial" "$share/agent-hooks.exe"
 cp -f "$src/agent-hooks-$t.zip" "$src/agent-hooks-$t.zip.sha256" "$share/"
 echo "installed $tag into $share"
 REMOTE
+
+# Same layout build-windows.sh writes locally: dist/win/<name>/<name>.zip(.sha256).
+rm -rf dist/win
+mkdir -p dist/win
+for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+  mkdir -p "dist/win/agent-hooks-$t"
+  scp -q -o BatchMode=yes "$host:builtby.win/agent-hooks-release/dist/win/agent-hooks-$t/agent-hooks-$t.zip*" "dist/win/agent-hooks-$t/"
+done
+echo "Windows assets:"; ls dist/win/*/*.zip

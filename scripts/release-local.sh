@@ -7,10 +7,10 @@
 #   aarch64-apple-darwin, x86_64-apple-darwin      native cargo
 #   universal-apple-darwin                         lipo of the two above
 #   x86_64/aarch64-unknown-linux-musl              cargo-zigbuild (static, any distro)
-#   x86_64/aarch64-pc-windows-msvc                 scripts/build-windows.sh (cargo-xwin, no CI)
-#
-# After publishing it also has the Windows VM host build the tag and refresh the VM's
-# shared folder (scripts/release-windows-remote.sh); --no-windows-host skips that.
+#   x86_64/aarch64-pc-windows-msvc                 built on the Windows VM host (scripts/release-windows-remote.sh):
+#                                                  it pulls the tag, runs scripts/build-windows.sh, refreshes the
+#                                                  VM's shared folder and sends dist/win back here. The tag must
+#                                                  already be on origin.
 #
 # Output: dist/agent-hooks-<target>.tar.gz + .sha256 (gitignored), each holding
 # agent-hooks-<target>/{agent-hooks,README.md,LICENSE-*}. These names are the
@@ -23,19 +23,16 @@ BIN=agent-hooks
 PACKAGE=agent-hooks-cli
 MAC_TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 LINUX_TARGETS=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
-WINDOWS_TARGETS=(x86_64-pc-windows-msvc aarch64-pc-windows-msvc)
 UNIVERSAL=universal-apple-darwin
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 tag="v$version"
 upload=1
-windows_host=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) tag="$2"; shift 2 ;;
     --no-upload) upload=0; shift ;;
-    --no-windows-host) windows_host=0; shift ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,11 +40,11 @@ want="${tag#v}"
 [ "$want" = "$version" ] || { echo "tag $tag does not match Cargo.toml version $version" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || { echo "run this on macOS (lipo + native macOS builds)" >&2; exit 1; }
-for tool in cargo cargo-zigbuild cargo-xwin zig lipo shasum file zip clang; do
-  command -v "$tool" >/dev/null || { echo "missing tool: $tool (brew install zig llvm; cargo install cargo-zigbuild cargo-xwin)" >&2; exit 1; }
+for tool in cargo cargo-zigbuild zig lipo shasum file zip clang; do
+  command -v "$tool" >/dev/null || { echo "missing tool: $tool (brew install zig llvm; cargo install cargo-zigbuild)" >&2; exit 1; }
 done
 installed=$(rustup target list --installed)
-for t in "${MAC_TARGETS[@]}" "${LINUX_TARGETS[@]}" "${WINDOWS_TARGETS[@]}"; do
+for t in "${MAC_TARGETS[@]}" "${LINUX_TARGETS[@]}"; do
   grep -qx "$t" <<<"$installed" || { echo "missing rust target: rustup target add $t" >&2; exit 1; }
 done
 if [ "$upload" = 1 ]; then
@@ -91,8 +88,8 @@ package() {
 }
 for t in "${MAC_TARGETS[@]}" "$UNIVERSAL" "${LINUX_TARGETS[@]}"; do package "$t"; done
 
-# Windows: cross-built into dist/win/agent-hooks-<target>/agent-hooks-<target>.zip(.sha256).
-scripts/build-windows.sh "${WINDOWS_TARGETS[@]}"
+# Windows: built on the VM host, returned as dist/win/agent-hooks-<target>/agent-hooks-<target>.zip(.sha256).
+scripts/release-windows-remote.sh --tag "$tag"
 
 # Smoke test: every binary, from the packaged copy.
 fail() { echo "smoke test failed: $*" >&2; exit 1; }
@@ -134,9 +131,4 @@ done
 [ "$missing" = 0 ] || { echo "release $tag left as draft" >&2; exit 1; }
 
 gh release edit "$tag" --draft=false
-if [ "$windows_host" = 1 ]; then
-  # The release is already public, so an unreachable box must not fail it.
-  scripts/release-windows-remote.sh --tag "$tag" \
-    || echo "WARNING: Windows host build failed; rerun scripts/release-windows-remote.sh --tag $tag" >&2
-fi
 echo "published $tag with ${#expected[@]} assets. Publish the SDKs: gh workflow run sdk-publish.yml -f tag=$tag"

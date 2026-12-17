@@ -38,6 +38,9 @@ struct HarnessStatus {
     /// install order. A reinstall that must keep them passes each back.
     embedded_sockets: Vec<String>,
     warnings: Vec<String>,
+    /// Codex only: our hooks Codex will skip until the user approves them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_trust: Option<super::codex_trust::CodexTrust>,
 }
 pub fn run(args: StatusArgs) -> anyhow::Result<()> {
     let socket_path = args
@@ -109,6 +112,12 @@ pub fn run(args: StatusArgs) -> anyhow::Result<()> {
             h.display_name.clone()
         };
         println!("  {} {} ({}): {}", icon, name, h.id, detail);
+        if let Some(t) = h.codex_trust.as_ref().filter(|t| !t.untrusted.is_empty()) {
+            println!(
+                "    ! {} hook(s) await approval in Codex: open codex and run /hooks",
+                t.untrusted.len()
+            );
+        }
         if !h.warnings.is_empty() {
             println!(
                 "    ! {} ({}): {}",
@@ -359,6 +368,13 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                     .unwrap_or_else(|| "(no install paths)".to_string())
             });
 
+        let codex_trust = if m.id == "codex" && installed {
+            super::codex_trust::check(|cmd| {
+                super::uninstall::command_is_ours(cmd, &m.id, &m.aliases)
+            })
+        } else {
+            None
+        };
         out.push(HarnessStatus {
             id: m.id.clone(),
             display_name: m.display_name.clone(),
@@ -401,6 +417,7 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                 }
                 warnings
             },
+            codex_trust,
         });
     }
     out

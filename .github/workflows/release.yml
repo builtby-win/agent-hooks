@@ -1,17 +1,13 @@
 name: release
 
-# Split build. macOS (arm64, x64, universal) and Linux (static musl, x64 + arm64)
-# are built locally by scripts/release-local.sh. CI builds Windows only and
-# leaves the zips as workflow artifacts; the script downloads them and publishes
-# one complete release atomically (draft -> all assets -> publish), so
-# releases/latest never points at a partial release.
+# Manual fallback only. Releases are built locally by scripts/release-local.sh,
+# Windows included (scripts/build-windows.sh, cargo-xwin). Run this to rebuild the
+# Windows zips on a real windows-2022 runner and compare them; the zips are left
+# as workflow artifacts.
 #
 # Asset names are the contract install.sh, install.ps1 and the package wrappers rely on:
 #   agent-hooks-<target>.tar.gz | .zip   (+ .sha256), containing agent-hooks-<target>/agent-hooks[.exe]
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:

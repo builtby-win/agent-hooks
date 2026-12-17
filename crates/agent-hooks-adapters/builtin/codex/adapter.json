@@ -46,6 +46,7 @@
           "entry": {
             "type": "command",
             "command": "agent-hooks hook codex --event {event}",
+            "statusMessage": "agent-hooks relay",
             "timeout": 600
           },
           "dedupe": "command_subset",

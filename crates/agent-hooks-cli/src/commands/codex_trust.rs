@@ -151,7 +151,8 @@ fn trust_hash(event: &str, group: &serde_json::Value, hook: &serde_json::Value) 
     let mut identity = serde_json::Map::new();
     identity.insert("event_name".into(), event.into());
     identity.insert("hooks".into(), serde_json::Value::Array(vec![handler]));
-    if let Some(matcher) = group.get("matcher") {
+    // Codex strips matchers from these events before recording trust.
+    if let Some(matcher) = group.get("matcher").filter(|_| !matches!(event, "stop" | "user_prompt_submit")) {
         identity.insert("matcher".into(), matcher.clone());
     }
     let mut canonical = String::new();
@@ -235,6 +236,17 @@ mod tests {
             trust_hash("interrupt", group, &group["hooks"][0]),
             "sha256:67367d1424906a2466d515df86633a43e3f4c615de479bea4cb72265dd16b56c"
         );
+    }
+
+    #[test]
+    fn ignores_matchers_only_for_events_that_discard_them() {
+        let hook = serde_json::json!({"type": "command", "command": "agent-hooks hook codex"});
+        let group = serde_json::json!({"matcher": "*"});
+        let bare = serde_json::json!({});
+        for event in ["stop", "user_prompt_submit"] {
+            assert_eq!(trust_hash(event, &group, &hook), trust_hash(event, &bare, &hook));
+        }
+        assert_ne!(trust_hash("pre_tool_use", &group, &hook), trust_hash("pre_tool_use", &bare, &hook));
     }
 
     #[test]

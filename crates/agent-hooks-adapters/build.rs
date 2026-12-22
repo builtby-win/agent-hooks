@@ -30,9 +30,13 @@ fn main() {
         manifests.push(format!(
             "    ({id:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/builtin/{id}/adapter.json\"))),"
         ));
+        println!("cargo:rerun-if-changed=builtin/{id}");
         let asset_root = dir.join("assets");
+        if asset_root.is_dir() {
+            println!("cargo:rerun-if-changed=builtin/{id}/assets");
+        }
         let mut files: Vec<PathBuf> = Vec::new();
-        collect_files(&asset_root, Path::new(""), &mut files);
+        collect_files(&asset_root, Path::new(""), &mut files, &id);
         files.sort();
         for rel in files {
             let key = rel.to_string_lossy().replace('\\', "/");
@@ -64,7 +68,7 @@ fn list_dirs(dir: &Path) -> Vec<PathBuf> {
 
 /// Files under `root` recursively, as `(root-relative path)` pairs appended to
 /// `out`. Skips dot entries (`.DS_Store`, …) so they never get embedded.
-fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
+fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>, id: &str) {
     let Ok(read) = std::fs::read_dir(root.join(rel)) else {
         return;
     };
@@ -75,7 +79,9 @@ fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
         }
         let child = rel.join(entry.file_name());
         if path.is_dir() {
-            collect_files(root, &child, out);
+            let rel_posix = child.to_string_lossy().replace('\\', "/");
+            println!("cargo:rerun-if-changed=builtin/{id}/assets/{rel_posix}");
+            collect_files(root, &child, out, id);
         } else if path.is_file() {
             out.push(child);
         }

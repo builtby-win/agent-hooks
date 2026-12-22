@@ -25,7 +25,7 @@ pub struct HookTrust {
 
 impl HookTrust {
     pub fn trusted(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_empty() && self.error.is_none()
     }
 }
 
@@ -267,5 +267,17 @@ mod tests {
         // Foreign hooks are not ours to report.
         let r = pending_hooks(&hooks, path, None, |c| c.contains("agent-hooks"));
         assert_eq!(r.len(), 1);
+    }
+
+    #[test]
+    fn unreadable_trust_state_is_not_reported_as_trusted() {
+        let trust = HookTrust {
+            hooks_path: "/h/hooks.json".into(),
+            config_path: "/h/config.toml".into(),
+            how_to_approve: "Open codex",
+            pending: Vec::new(),
+            error: Some("config.toml unreadable: parse error".into()),
+        };
+        assert!(!trust.trusted());
     }
 }

@@ -385,6 +385,24 @@
             "mode": { "$ref": "#/$defs/EditMode" },
             "value": {}
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The harness's status line command, for one that only says there that it waits on an approval",
+          "required": ["op", "paths", "pointer", "entry", "event", "session_field", "pending_field", "state_field", "idle_state"],
+          "properties": {
+            "op": { "const": "status_line" },
+            "paths": { "type": "array", "items": { "type": "string" } },
+            "pointer": { "type": "string" },
+            "entry": { "type": "object" },
+            "event": { "type": "string" },
+            "session_field": { "type": "string" },
+            "pending_field": { "type": "string" },
+            "state_field": { "type": "string" },
+            "idle_state": { "type": "string" },
+            "waiting_states": { "type": "array", "items": { "type": "string" }, "description": "Agent states that wait on the user without setting pending_field (e.g. a plan review)" }
+          }
         }
       ]
     }

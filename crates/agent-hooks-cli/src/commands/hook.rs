@@ -1,6 +1,6 @@
 use crate::cli::HookArgs;
 use agent_hooks_protocol::{
-    AgentEvent, EventContext, ORIGIN_EXTENSION, PromptDecision, RawHookInput,
+    AgentEvent, EventContext, PromptDecision, RawHookInput, ORIGIN_EXTENSION,
 };
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -99,8 +99,7 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
     // We only forward opaque env vars so the consumer can resolve lazily
     // without adding latency to the <2ms shim.
     let mut env_policy = super::user_hooks::EnvCapturePolicy::default();
-    let (mut merged_cfg, mut cfg_warnings) =
-        super::user_hooks::load_merged(&mut env_policy, None);
+    let (mut merged_cfg, mut cfg_warnings) = super::user_hooks::load_merged(&mut env_policy, None);
     let sockets = hook_sockets(&args.socket);
     let requested = requested_env_names(&sockets);
     let context = capture_context();
@@ -118,7 +117,7 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
         }
     }
 
-    let input = RawHookInput {
+    let mut input = RawHookInput {
         harness_hint,
         event_hint: args.event.clone(),
         raw_payload,
@@ -131,6 +130,23 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
     //    drives daemonless local hooks AND pre-populates the adapter's
     //    response-dialect state for format_response below.
     let adapter = resolve_adapter(&input, args.adapter_version.as_deref());
+    // A status line is not a hook: it runs on every state change and prints to
+    // the screen. Only a change of approval state goes on, as that hook.
+    let status_line = adapter
+        .as_ref()
+        .and_then(|a| Some((a.id(), a.status_line()?)));
+    let drawn = status_line.is_some_and(|(_, spec)| args.event.as_deref() == Some(&spec.event));
+    if let Some((harness, spec)) = status_line.filter(|_| drawn) {
+        if let Some(command) = args.then.as_deref() {
+            super::status_line::relay(command, &input.raw_payload);
+        }
+        let Some(change) = super::status_line::change(spec, harness, &input.raw_payload) else {
+            return Ok(());
+        };
+        input.event_hint = Some(change.event.to_string());
+        input.raw_payload = change.payload;
+        input.request_id = Some(change.request_id);
+    }
     let parsed = adapter.as_ref().map(|a| a.parse_event(&input));
     // Unknown/unmapped host events degrade to observe/no-op: no local hooks
     // (no event, no match), best-effort daemon forward, observe/empty dialect
@@ -139,6 +155,20 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
         let _ = writeln!(std::io::stderr(), "{msg}");
     }
     let mut event = parsed.and_then(|r| r.ok());
+    // Before anything slow: the status line reports idle moments after `Stop`
+    // and must find that the turn already ended. A demoted `Stop` (`TurnEnd`,
+    // background tasks still running) ends it too: idle then is not finished.
+    if let (Some((harness, _)), Some(event)) = (status_line, event.as_ref()) {
+        use agent_hooks_protocol::AgentLifecycle;
+        if matches!(
+            event.lifecycle,
+            AgentLifecycle::Stop { .. }
+                | AgentLifecycle::StopFailure { .. }
+                | AgentLifecycle::TurnEnd { .. }
+        ) {
+            super::status_line::forget(harness, &event.session_id);
+        }
+    }
 
     // The project tier belongs to the session's project, which the payload
     // names; the shim's own cwd is only that project when the harness spawns
@@ -268,7 +298,10 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
     // 6. Deny wins from either side: a dead daemon degrades to the local
     //    scripts instead of blanket-allow; a live daemon keeps full veto.
     let decision = super::user_hooks::merge_decisions(local, daemon);
-
+    // Anything written here would be drawn as the status line.
+    if drawn {
+        return Ok(());
+    }
     // 7. Render the merged decision in the harness dialect.
     match adapter {
         Some(adapter) => {
@@ -492,7 +525,7 @@ const HISTORY_LOCK_WAIT: Duration = Duration::from_millis(200);
 /// store is the off state and stays silent; any other failure is a stderr
 /// warning (never content) and never changes the hook outcome.
 fn record_history(event: Option<&AgentEvent>, origin: Option<&str>) {
-    use agent_hooks_history::{HistoryError, HistoryWriter, resolve_history_dir};
+    use agent_hooks_history::{resolve_history_dir, HistoryError, HistoryWriter};
     use agent_hooks_protocol::Capture;
     let Some(event) = event else { return };
     let origin = origin
@@ -506,7 +539,10 @@ fn record_history(event: Option<&AgentEvent>, origin: Option<&str>) {
         Ok(w) => w,
         Err(HistoryError::Disabled(_)) => return,
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "agent-hooks: history capture skipped: {e}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "agent-hooks: history capture skipped: {e}"
+            );
             return;
         }
     };
@@ -534,8 +570,10 @@ fn record_answered_question_history(
     origin: Option<&str>,
     decision: &PromptDecision,
 ) {
-    use agent_hooks_history::{HistoryError, HistoryWriter, resolve_history_dir};
-    use agent_hooks_protocol::{AgentLifecycle, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus};
+    use agent_hooks_history::{resolve_history_dir, HistoryError, HistoryWriter};
+    use agent_hooks_protocol::{
+        AgentLifecycle, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus,
+    };
     let Some(event) = event else { return };
     let AgentLifecycle::PreToolUse {
         tool_name, prompt, ..
@@ -590,7 +628,11 @@ fn format_answered_question_output(
     let mut blocks = Vec::new();
     for answer in &decision.answers {
         let mut values: Vec<&str> = answer.selected_options.iter().map(String::as_str).collect();
-        if let Some(custom) = answer.custom_input.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        if let Some(custom) = answer
+            .custom_input
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
         {
             values.push(custom);
         }
@@ -1593,7 +1635,9 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             std::thread::sleep(delay);
-            (&stream).write_all(format!("{reply}\n").as_bytes()).unwrap();
+            (&stream)
+                .write_all(format!("{reply}\n").as_bytes())
+                .unwrap();
             line
         })
     }
@@ -1704,6 +1748,7 @@ mod tests {
             capture_fixtures: None,
             context_cmd: None,
             origin: None,
+            then: None,
             payload: payload.into_iter().map(String::from).collect(),
         }
     }
@@ -2230,15 +2275,11 @@ mod tests {
         let unknown: Result<AgentEvent, agent_hooks_adapters::AdapterError> = Err(
             agent_hooks_adapters::AdapterError::UnsupportedEvent("Bogus".into()),
         );
-        assert!(
-            parse_failure_warning(Some(&unknown), Some("Bogus"))
-                .unwrap()
-                .contains("unknown event 'Bogus'")
-        );
-        assert!(
-            parse_failure_warning(None, None)
-                .unwrap()
-                .contains("unknown event")
-        );
+        assert!(parse_failure_warning(Some(&unknown), Some("Bogus"))
+            .unwrap()
+            .contains("unknown event 'Bogus'"));
+        assert!(parse_failure_warning(None, None)
+            .unwrap()
+            .contains("unknown event"));
     }
 }

@@ -98,6 +98,10 @@ pub trait HarnessAdapter: Send + Sync {
     }
     /// Hook definitions describing where and how to install hooks for this harness
     fn hook_definitions(&self) -> Vec<HookDefinition>;
+    /// The status line this harness reports approvals through, if it does.
+    fn status_line(&self) -> Option<&crate::manifest::StatusLineSpec> {
+        None
+    }
     /// Convert a raw harness input into a normalized [`AgentEvent`]
     fn parse_event(&self, input: &RawHookInput) -> Result<AgentEvent, AdapterError>;
     /// Resolve a human decision to the typed, agent-aware normalized outcome

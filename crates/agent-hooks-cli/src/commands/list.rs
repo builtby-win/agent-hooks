@@ -1,5 +1,5 @@
 use crate::cli::ListAdaptersArgs;
-use agent_hooks_adapters::manifest::{AdapterManifest, InstallOp};
+use agent_hooks_adapters::manifest::{AdapterManifest, InstallOp, StatusLineSpec};
 
 fn install_paths(manifest: &AdapterManifest) -> Vec<String> {
     let Some(vs) = manifest.versions.get(&manifest.default_version) else {
@@ -11,7 +11,8 @@ fn install_paths(manifest: &AdapterManifest) -> Vec<String> {
             InstallOp::JsonHooks { paths, .. }
             | InstallOp::TomlHooks { paths, .. }
             | InstallOp::TomlListHooks { paths, .. }
-            | InstallOp::JsonEdit { paths, .. } => {
+            | InstallOp::JsonEdit { paths, .. }
+            | InstallOp::StatusLine(StatusLineSpec { paths, .. }) => {
                 for p in paths {
                     if !out.contains(p) {
                         out.push(p.clone());

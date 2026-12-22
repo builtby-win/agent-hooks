@@ -40,7 +40,7 @@ pub use declarative::DeclarativeAdapter;
 pub use error::AdapterError;
 pub use importer::{ImportProgress, TranscriptImporter};
 pub use manifest::{
-    AdapterManifest, AgentCliSpec, ResponseMode, ResumeCommandSpec, SessionRefKind,
+    AdapterManifest, AgentCliSpec, ResponseMode, ResumeCommandSpec, SessionRefKind, StatusLineSpec,
 };
 pub use registry::AdapterRegistry;
 pub use traits::{HarnessAdapter, HookDefinition, HookEventTarget, HookLocation};

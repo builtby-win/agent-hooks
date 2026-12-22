@@ -483,6 +483,27 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
                     },
                 ));
             }
+            InstallOp::StatusLine(spec) => {
+                checks.push((
+                    format!(
+                        "install[{i}].status_line pointer is absolute: {}",
+                        spec.pointer
+                    ),
+                    if spec.pointer.starts_with('/') {
+                        Ok(())
+                    } else {
+                        Err("pointer must start with '/'".to_string())
+                    },
+                ));
+                checks.push((
+                    format!("install[{i}].status_line has a path"),
+                    if spec.paths.iter().all(|path| path.trim().is_empty()) {
+                        Err("empty paths".to_string())
+                    } else {
+                        Ok(())
+                    },
+                ));
+            }
         }
     }
 

@@ -21,7 +21,7 @@
         "model_args": ["--model", "{model}"],
         "yolo_args": ["--dangerously-skip-permissions"]
       },
-      "verified_against": "1.5.31",
+      "verified_against": "1.5.32",
       "install": [
         {
           "op": "json_hooks",
@@ -39,6 +39,18 @@
           "entry_overrides": {
             "PreToolUse": {"timeout": 600}
           }
+        },
+        {
+          "op": "status_line",
+          "paths": ["~/.gemini/antigravity-cli/settings.json"],
+          "pointer": "/statusLine",
+          "entry": {"type": "command", "enabled": true, "stack_with_default": true},
+          "event": "StatusLine",
+          "session_field": "conversation_id",
+          "pending_field": "tool_confirmation_pending",
+          "state_field": "agent_state",
+          "idle_state": "idle",
+          "waiting_states": ["reviewing"]
         }
       ],
       "events": {
@@ -47,7 +59,10 @@
         "PostInvocation": {"lifecycle": "PostLLMCall", "capability": "observe", "entry_shape": "flat"},
         "PreToolUse": {"lifecycle": "PreToolUse", "capability": "gate", "verdicts": ["allow", "deny", "ask"]},
         "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
-        "Stop": {"lifecycle": "Stop", "capability": "continue", "demote_when": {"fullyIdle": false}, "entry_shape": "flat"}
+        "Stop": {"lifecycle": "Stop", "capability": "continue", "demote_when": {"fullyIdle": false}, "entry_shape": "flat"},
+        "ApprovalPending": {"lifecycle": "PermissionRequest", "capability": "observe", "install": false},
+        "ApprovalResolved": {"lifecycle": "PreLLMCall", "capability": "observe", "install": false},
+        "TurnInterrupted": {"lifecycle": "Notification", "capability": "observe", "install": false}
       },
       "extraction_overrides": {
         "PreInvocation": {
@@ -80,6 +95,10 @@
             "message",
             "result"
           ]
+        },
+        "ApprovalPending": {
+          "prompt": ["approval_prompt"],
+          "summary": ["approval_summary"]
         }
       },
       "extraction": {
@@ -111,7 +130,7 @@
       },
       "ignore_cwd_patterns": [".gemini"],
       "ask_tools": ["ask_question"],
-      "unavailable": ["SessionEnd", "PermissionRequest", "Notification", "SubagentStart", "SubagentStop"]
+      "unavailable": ["SessionEnd", "Notification", "SubagentStart", "SubagentStop"]
     }
   }
 }

@@ -175,6 +175,11 @@ pub struct HookArgs {
     /// event came from without any per-event lookup.
     #[arg(long, value_name = "LABEL")]
     pub origin: Option<String>,
+    /// Status line invocations only: the status line command the user already
+    /// had, run with the same payload so it keeps drawing.
+    #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+    pub then: Option<String>,
+
     /// Optional inline payload (alternative to stdin). Remaining args are joined as payload.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub payload: Vec<String>,

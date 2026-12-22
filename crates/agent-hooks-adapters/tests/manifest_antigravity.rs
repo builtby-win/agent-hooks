@@ -22,6 +22,52 @@ fn load_adapter() -> DeclarativeAdapter {
     DeclarativeAdapter::new(manifest, "v1".to_string()).expect("create adapter")
 }
 
+/// The status line carries no tool or prompt: the card must not borrow the
+/// last user message from the transcript as what it asks.
+#[test]
+fn status_line_approvals_map_to_waiting_running_and_idle() {
+    use agent_hooks_protocol::NormalizedStatus;
+    let adapter = load_adapter();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transcript = dir.path().join("transcript.jsonl");
+    std::fs::write(
+        &transcript,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>Delete it</USER_REQUEST>\"}\n",
+    )
+    .expect("write transcript");
+    let payload = |extra: &str| {
+        format!(
+            r#"{{"conversation_id":"ag-1","cwd":"/tmp/project","transcript_path":"{}"{extra}}}"#,
+            transcript.display()
+        )
+    };
+
+    let mut pending = make_input("ApprovalPending", &payload(""));
+    pending.request_id = Some("approval:1".to_string());
+    let pending = adapter.parse_event(&pending).expect("parse pending");
+    assert_eq!(pending.session_id, "ag-1");
+    assert_eq!(pending.status, NormalizedStatus::WaitingForInput);
+    let AgentLifecycle::PermissionRequest { prompt } = pending.lifecycle else {
+        panic!("expected PermissionRequest");
+    };
+    assert_eq!(prompt.prompt_id, "approval:1");
+    assert_eq!(prompt.description, None);
+
+    for (event, extra, status) in [
+        ("ApprovalResolved", "", NormalizedStatus::Running),
+        (
+            "TurnInterrupted",
+            r#","notification_type":"idle""#,
+            NormalizedStatus::Idle,
+        ),
+    ] {
+        let parsed = adapter
+            .parse_event(&make_input(event, &payload(extra)))
+            .expect("parse approval change");
+        assert_eq!(parsed.status, status, "{event}");
+    }
+}
+
 #[test]
 fn manifest_antigravity_session_and_invocation_lifecycle() {
     let adapter = load_adapter();

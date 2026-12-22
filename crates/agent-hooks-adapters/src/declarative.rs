@@ -666,8 +666,8 @@ fn answer_groups(decision: &agent_hooks_protocol::PromptDecision) -> serde_json:
 /// — the only projection a host can consume without guessing which text was
 /// typed and which was an option label.
 fn answers_structured(decision: &agent_hooks_protocol::PromptDecision) -> serde_json::Value {
-    let mut answers =
-        serde_json::to_value(&decision.answers).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+    let mut answers = serde_json::to_value(&decision.answers)
+        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
     if let Some(answers) = answers.as_array_mut() {
         for answer in answers {
             if answer
@@ -688,8 +688,12 @@ fn answers_structured(decision: &agent_hooks_protocol::PromptDecision) -> serde_
 fn has_placeholder(value: &serde_json::Value, placeholder: &str) -> bool {
     match value {
         serde_json::Value::String(value) => value == placeholder,
-        serde_json::Value::Array(values) => values.iter().any(|value| has_placeholder(value, placeholder)),
-        serde_json::Value::Object(values) => values.values().any(|value| has_placeholder(value, placeholder)),
+        serde_json::Value::Array(values) => values
+            .iter()
+            .any(|value| has_placeholder(value, placeholder)),
+        serde_json::Value::Object(values) => values
+            .values()
+            .any(|value| has_placeholder(value, placeholder)),
         _ => false,
     }
 }
@@ -1987,6 +1991,13 @@ impl std::fmt::Debug for DeclarativeAdapter {
 impl HarnessAdapter for DeclarativeAdapter {
     fn id(&self) -> &str {
         &self.manifest.id
+    }
+
+    fn status_line(&self) -> Option<&crate::manifest::StatusLineSpec> {
+        self.version_spec().install.iter().find_map(|op| match op {
+            crate::manifest::InstallOp::StatusLine(spec) => Some(spec),
+            _ => None,
+        })
     }
 
     fn transcript_importer(&self) -> Option<&dyn crate::importer::TranscriptImporter> {

@@ -619,6 +619,34 @@ pub enum InstallOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_if_sole_json: Option<String>,
     },
+    /// The harness's status line command, for one that only says there that
+    /// it waits on an approval.
+    StatusLine(StatusLineSpec),
+}
+
+/// A status line that reports approvals, and where it is configured. The hook
+/// run from it forwards `ApprovalPending`, `ApprovalResolved` and
+/// `TurnInterrupted`, which the manifest maps under `events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusLineSpec {
+    pub paths: Vec<String>,
+    /// JSON pointer to the status line setting, an object with a `command`.
+    pub pointer: String,
+    /// Keys written beside `command` when the user has no status line.
+    pub entry: serde_json::Map<String, serde_json::Value>,
+    /// `--event` name of the installed command.
+    pub event: String,
+    /// Payload fields: the session, the boolean set while a dialog is open,
+    /// and the agent state, with the value it has between turns.
+    pub session_field: String,
+    pub pending_field: String,
+    pub state_field: String,
+    pub idle_state: String,
+    /// States in which the agent waits on the user without setting
+    /// `pending_field`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_states: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

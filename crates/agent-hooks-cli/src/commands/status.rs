@@ -1,6 +1,6 @@
 use crate::cli::StatusArgs;
 use crate::paths::{expand_env_vars, expand_op_path, expand_tilde};
-use agent_hooks_adapters::manifest::{AdapterManifest, AssetSpec, InstallOp};
+use agent_hooks_adapters::manifest::{AdapterManifest, AssetSpec, InstallOp, StatusLineSpec};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
@@ -254,8 +254,8 @@ fn ping_daemon(socket_path: &Path) -> anyhow::Result<PingInfo> {
             .as_str()
             .to_fs_name::<GenericFilePath>()
             .map_err(|e| anyhow::anyhow!("invalid pipe name: {e}"))?;
-        let mut stream = interprocess::local_socket::Stream::connect(name)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let mut stream =
+            interprocess::local_socket::Stream::connect(name).map_err(|e| anyhow::anyhow!(e))?;
         stream.write_all(&ping_request_bytes())?;
         stream.flush()?;
 
@@ -305,7 +305,8 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                 InstallOp::JsonHooks { paths, .. }
                 | InstallOp::TomlHooks { paths, .. }
                 | InstallOp::TomlListHooks { paths, .. }
-                | InstallOp::JsonEdit { paths, .. } => {
+                | InstallOp::JsonEdit { paths, .. }
+                | InstallOp::StatusLine(StatusLineSpec { paths, .. }) => {
                     for raw in paths {
                         let p = expand_op_path(raw);
                         if !file_paths.contains(&p) {
@@ -363,8 +364,14 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
         // about the agent itself; its own dirs and executable do.
         if let Some(presence) = &m.presence {
             exists = exists
-                || presence.paths.iter().any(|raw| expand_op_path(raw).is_dir())
-                || presence.binaries.iter().any(|name| binary_on_user_path(name));
+                || presence
+                    .paths
+                    .iter()
+                    .any(|raw| expand_op_path(raw).is_dir())
+                || presence
+                    .binaries
+                    .iter()
+                    .any(|name| binary_on_user_path(name));
         }
 
         let display_path = found_path
@@ -972,7 +979,10 @@ mod tests {
             r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe hook claude-code --event Stop --socket \\.\pipe\agent-hooks",
         )
         .unwrap();
-        assert_eq!(binary, r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe");
+        assert_eq!(
+            binary,
+            r"C:\Users\snoolord\.agent-hooks\bin\agent-hooks.exe"
+        );
         assert_eq!(sockets, [r"\\.\pipe\agent-hooks"]);
         assert!(socket_mismatch_warning(&sockets, Path::new(r"\\.\pipe\agent-hooks")).is_none());
     }
@@ -1098,9 +1108,11 @@ mod tests {
             vec![vec!["/tmp/a.sock".to_string(), "/tmp/b.sock".to_string()]]
         );
         assert!(socket_mismatch_warning(&staged[0], Path::new("/tmp/b.sock")).is_none());
-        assert!(socket_mismatch_warning(&staged[0], Path::new("/tmp/c.sock"))
-            .unwrap()
-            .starts_with("socket-mismatch"));
+        assert!(
+            socket_mismatch_warning(&staged[0], Path::new("/tmp/c.sock"))
+                .unwrap()
+                .starts_with("socket-mismatch")
+        );
         assert!(socket_mismatch_warning(&[], Path::new("/tmp/c.sock")).is_none());
     }
 }

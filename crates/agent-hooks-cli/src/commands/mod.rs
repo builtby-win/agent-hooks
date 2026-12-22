@@ -13,5 +13,6 @@ pub mod list;
 pub mod plugin;
 pub mod self_install;
 pub mod status;
+pub mod status_line;
 pub mod uninstall;
 pub mod user_hooks;

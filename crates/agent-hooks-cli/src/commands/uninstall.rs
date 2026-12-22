@@ -243,6 +243,19 @@ pub fn run(args: UninstallArgs) -> anyhow::Result<()> {
                         ),
                     }
                 }
+                InstallOp::StatusLine(spec) => {
+                    match crate::commands::install::revert_status_line(manifest, spec) {
+                        Ok(n) if n > 0 => {
+                            println!("✓ {} — removed its status line", manifest.display_name);
+                            removed_for_harness += n;
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!(
+                            "✗ {} — failed to restore the status line: {}",
+                            manifest.display_name, e
+                        ),
+                    }
+                }
                 InstallOp::JsonEdit { .. } => {
                     // Non-inverting by design: values we appended or set
                     // belong to the user's config now; uninstall leaves them
@@ -610,10 +623,7 @@ pub(crate) fn prune_toml_hooks(
                 ours
             }
             Item::Table(t) => {
-                if t.get("command")
-                    .and_then(Item::as_str)
-                    .is_some_and(is_ours)
-                {
+                if t.get("command").and_then(Item::as_str).is_some_and(is_ours) {
                     removed += 1;
                     true
                 } else {

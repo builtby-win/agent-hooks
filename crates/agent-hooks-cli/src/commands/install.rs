@@ -1,6 +1,8 @@
 use crate::cli::InstallArgs;
 use crate::paths::expand_op_path;
-use agent_hooks_adapters::manifest::{AdapterManifest, EditMode, EntryShape, InstallOp};
+use agent_hooks_adapters::manifest::{
+    AdapterManifest, EditMode, EntryShape, InstallOp, StatusLineSpec,
+};
 use agent_hooks_adapters::traits::normalize_hint;
 use agent_hooks_adapters::AdapterRegistry;
 use agent_hooks_protocol::rpc::DEFAULT_WINDOWS_PIPE_PATH;
@@ -696,6 +698,17 @@ fn install_for_manifest(
                 }
                 let restore = *restore_on_uninstall && *mode == EditMode::Set;
                 total += op_json_edit(paths, pointer, *mode, value.as_ref(), restore)?;
+            }
+            InstallOp::StatusLine(spec) => {
+                let (n, touched) = op_status_line(
+                    manifest,
+                    spec,
+                    &scope_paths(&spec.paths, user_only),
+                    &ctx,
+                    explicit,
+                )?;
+                total += n;
+                touched_config = touched_config || touched;
             }
         }
     }
@@ -2018,6 +2031,94 @@ fn dir_has_other_json(file: &Path) -> bool {
     })
 }
 
+/// Put our command in the harness's status line, around the user's own.
+/// Returns (entries written, whether ours is in place).
+fn op_status_line(
+    manifest: &AdapterManifest,
+    spec: &StatusLineSpec,
+    paths: &[String],
+    ctx: &Ctx,
+    explicit: bool,
+) -> anyhow::Result<(usize, bool)> {
+    let Some(path) = pick_target_path(paths, true, explicit) else {
+        return Ok((0, false));
+    };
+    // A settings file is no reason to create the home of an absent harness.
+    if !explicit && !path.parent().is_some_and(Path::is_dir) {
+        return Ok((0, false));
+    }
+    let data = read_config(&path)?;
+    let mut doc: serde_json::Value = if data.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&strip_jsonc(&data))
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
+    };
+    let command = hook_command(
+        ctx.binary,
+        &manifest.id,
+        &spec.event,
+        ctx.sockets,
+        ctx.context_cmd,
+        ctx.origin,
+        ctx.adapter_version,
+    );
+    let current = doc.pointer(&spec.pointer);
+    let setting = super::status_line::installed(current, &spec.entry, &command, |existing| {
+        super::uninstall::command_is_ours(existing, &manifest.id, &manifest.aliases)
+    });
+    if current == Some(&setting) {
+        return Ok((0, true));
+    }
+    if !set_pointer(&mut doc, &parse_pointer(&spec.pointer)?, setting) {
+        anyhow::bail!("{}: cannot set {}", path.display(), spec.pointer);
+    }
+    write_atomic(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
+    Ok((1, true))
+}
+
+/// Give the status line back to whoever had it. Returns the number of files
+/// changed.
+pub(crate) fn revert_status_line(
+    manifest: &AdapterManifest,
+    spec: &StatusLineSpec,
+) -> anyhow::Result<usize> {
+    let mut changed = 0;
+    for raw in &spec.paths {
+        let path = expand_op_path(raw);
+        let Ok(data) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&data)) else {
+            eprintln!(
+                "  warning: {}: not JSON, leaving {}",
+                path.display(),
+                spec.pointer
+            );
+            continue;
+        };
+        let Some(current) = doc.pointer(&spec.pointer) else {
+            continue;
+        };
+        let left = super::status_line::uninstalled(current, &spec.entry, |existing| {
+            super::uninstall::command_is_ours(existing, &manifest.id, &manifest.aliases)
+        });
+        let Some(left) = left else {
+            continue;
+        };
+        let parts = parse_pointer(&spec.pointer)?;
+        let edited = match left {
+            Some(setting) => set_pointer(&mut doc, &parts, setting),
+            None => remove_pointer(&mut doc, &parts),
+        };
+        if edited {
+            write_atomic(&path, &(serde_json::to_string_pretty(&doc)? + "\n"))?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 fn parse_pointer(pointer: &str) -> anyhow::Result<Vec<String>> {
     if pointer.is_empty() || pointer == "/" {
         return Ok(Vec::new());
@@ -3265,7 +3366,8 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             .get_mut(&version)
             .expect("version")
             .install
-            .pop()
+            .first()
+            .cloned()
         else {
             panic!("antigravity installs via json_hooks");
         };
@@ -3506,7 +3608,8 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             .get_mut(&version)
             .expect("version")
             .install
-            .pop()
+            .first()
+            .cloned()
         else {
             panic!("antigravity installs via json_hooks");
         };

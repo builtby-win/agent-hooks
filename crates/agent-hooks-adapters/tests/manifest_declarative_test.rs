@@ -182,3 +182,158 @@ fn unknown_version_fails() {
     let res = DeclarativeAdapter::new(manifest, "v9".to_string());
     assert!(res.is_err());
 }
+
+/// Validate every builtin `adapter.json` against `schemas/adapter-manifest.v1.json`
+/// so schema additions/removals never silently drift from `manifest.rs`.
+#[test]
+fn all_builtin_manifests_conform_to_json_schema() {
+    let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schemas/adapter-manifest.v1.json");
+    let schema_text = std::fs::read_to_string(&schema_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", schema_path.display()));
+    let root_schema: serde_json::Value =
+        serde_json::from_str(&schema_text).expect("valid JSON schema");
+
+    let builtin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("builtin");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&builtin_dir).expect("read builtin/") {
+        let path = entry.unwrap().path().join("adapter.json");
+        if !path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mut errors = Vec::new();
+        validate_against_schema(&root_schema, &root_schema, &doc, "$", &mut errors);
+        assert!(
+            errors.is_empty(),
+            "{} failed schemas/adapter-manifest.v1.json:\n  {}",
+            path.display(),
+            errors.join("\n  ")
+        );
+        checked += 1;
+    }
+    assert!(checked >= 21, "expected at least 21 builtin manifests, checked {checked}");
+}
+
+fn resolve_ref<'a>(
+    root: &'a serde_json::Value,
+    schema: &'a serde_json::Value,
+) -> &'a serde_json::Value {
+    if let Some(r) = schema.get("$ref").and_then(|v| v.as_str()) {
+        if let Some(ptr) = r.strip_prefix('#') {
+            return root
+                .pointer(ptr)
+                .unwrap_or_else(|| panic!("unresolved schema $ref: {r}"));
+        }
+    }
+    schema
+}
+
+fn validate_against_schema(
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    let schema = resolve_ref(root, schema);
+
+    if let Some(any_of) = schema.get("anyOf").and_then(|v| v.as_array()) {
+        let mut matched = false;
+        let mut sub_errors = Vec::new();
+        for branch in any_of {
+            let mut branch_errs = Vec::new();
+            validate_against_schema(root, branch, value, path, &mut branch_errs);
+            if branch_errs.is_empty() {
+                matched = true;
+                break;
+            }
+            sub_errors.push(branch_errs.join("; "));
+        }
+        if !matched {
+            errors.push(format!(
+                "{path}: matched no anyOf branch ({})",
+                sub_errors.join(" | ")
+            ));
+        }
+        return;
+    }
+
+    if let Some(c) = schema.get("const") {
+        if value != c {
+            errors.push(format!("{path}: expected const {c}, got {value}"));
+            return;
+        }
+    }
+
+    if let Some(enums) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !enums.contains(value) {
+            errors.push(format!("{path}: {value} not in enum {enums:?}"));
+            return;
+        }
+    }
+
+    if let Some(ty) = schema.get("type") {
+        let ok = match ty {
+            serde_json::Value::String(s) => json_matches_type(value, s),
+            serde_json::Value::Array(arr) => arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .any(|s| json_matches_type(value, s)),
+            _ => true,
+        };
+        if !ok {
+            errors.push(format!("{path}: expected type {ty}, got {value}"));
+            return;
+        }
+    }
+
+    if let Some(obj) = value.as_object() {
+        if let Some(req) = schema.get("required").and_then(|v| v.as_array()) {
+            for r in req.iter().filter_map(|v| v.as_str()) {
+                if !obj.contains_key(r) {
+                    errors.push(format!("{path}: missing required key '{r}'"));
+                }
+            }
+        }
+        let props = schema.get("properties").and_then(|v| v.as_object());
+        let addl = schema.get("additionalProperties");
+        for (k, v) in obj {
+            let child_path = format!("{path}.{k}");
+            if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+                validate_against_schema(root, prop_schema, v, &child_path, errors);
+            } else if let Some(addl_schema) = addl {
+                match addl_schema {
+                    serde_json::Value::Bool(false) => {
+                        errors.push(format!("{child_path}: additional property not allowed"));
+                    }
+                    serde_json::Value::Bool(true) => {}
+                    serde_json::Value::Object(_) => {
+                        validate_against_schema(root, addl_schema, v, &child_path, errors);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    } else if let Some(arr) = value.as_array() {
+        if let Some(item_schema) = schema.get("items") {
+            for (i, item) in arr.iter().enumerate() {
+                validate_against_schema(root, item_schema, item, &format!("{path}[{i}]"), errors);
+            }
+        }
+    }
+}
+
+fn json_matches_type(v: &serde_json::Value, ty: &str) -> bool {
+    match ty {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_string(),
+        "boolean" => v.is_boolean(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "number" => v.is_number(),
+        "null" => v.is_null(),
+        _ => true,
+    }
+}

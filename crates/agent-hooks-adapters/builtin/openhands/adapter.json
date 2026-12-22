@@ -1,0 +1,113 @@
+{
+  "id": "openhands",
+  "display_name": "OpenHands",
+  "aliases": ["openhands-cli", "openhands_cli", "open-hands"],
+  "default_version": "v1",
+  "unverified": true,
+  "presence": {"paths": ["~/.openhands"], "binaries": ["openhands"]},
+  "detect": {
+    "harness_hint": ["openhands", "openhands-cli", "openhands_cli", "open-hands"],
+    "payload_keys_any": [["event_type", "working_dir", "session_id"], ["event_type", "working_dir"]],
+    "event_names": [
+      "SessionStart",
+      "SessionEnd",
+      "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop"
+    ]
+  },
+  "versions": {
+    "v1": {
+      "install": [
+        {
+          "op": "json_hooks",
+          "paths": [".openhands/hooks.json"],
+          "create": true,
+          "root": "hooks.{event}",
+          "entry_shape": "matcher_group",
+          "entry": {
+            "type": "command",
+            "command": "agent-hooks hook openhands --event {event}",
+            "timeout": 30
+          },
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600},
+            "UserPromptSubmit": {"timeout": 600},
+            "Stop": {"timeout": 600}
+          }
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "SessionEnd": {"lifecycle": "SessionEnd", "capability": "observe"},
+        "UserPromptSubmit": {"lifecycle": "UserPromptSubmit", "capability": "gate", "verdicts": ["allow", "deny"]},
+        "PreToolUse": {"lifecycle": "PreToolUse", "capability": "gate", "verdicts": ["allow", "deny"]},
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "Stop": {"lifecycle": "Stop", "capability": "continue"},
+        "session_start": {"lifecycle": "SessionStart", "capability": "observe", "install": false},
+        "session_end": {"lifecycle": "SessionEnd", "capability": "observe", "install": false},
+        "user_prompt_submit": {"lifecycle": "UserPromptSubmit", "capability": "gate", "verdicts": ["allow", "deny"], "install": false},
+        "pre_tool_use": {"lifecycle": "PreToolUse", "capability": "gate", "verdicts": ["allow", "deny"], "install": false},
+        "post_tool_use": {"lifecycle": "PostToolUse", "capability": "observe", "install": false},
+        "stop": {"lifecycle": "Stop", "capability": "continue", "install": false}
+      },
+      "extraction": {
+        "session_id": ["session_id"],
+        "cwd": ["working_dir", "cwd"],
+        "prompt": ["message", "prompt"],
+        "tool_name": ["tool_name"],
+        "tool_input": ["tool_input"],
+        "tool_output": ["tool_response", "tool_output"],
+        "error": ["error"],
+        "summary": ["reason", "message", "summary"]
+      },
+      "extraction_overrides": {
+        "UserPromptSubmit": {
+          "flavor_text": ["message", "prompt"]
+        },
+        "PostToolUse": {
+          "flavor_text": ["tool_response", "tool_output"]
+        },
+        "Stop": {
+          "flavor_text": ["reason", "summary"]
+        }
+      },
+      "response": {
+        "mode": "json",
+        "gate": {
+          "allow": {"decision": "allow"},
+          "deny": {"decision": "deny", "reason": "{reason?}"}
+        },
+        "observe": {},
+        "continue": {
+          "continue": {"decision": "deny", "reason": "{reason}"},
+          "stop": {}
+        },
+        "inject": {
+          "SessionStart": {"additionalContext": "{additional_context}"},
+          "UserPromptSubmit": {"additionalContext": "{additional_context}"}
+        }
+      },
+      "notes": {
+        "post_install": [
+          "Docs-only adapter (unverified): built from OpenHands' published hooks documentation; no live OpenHands run has confirmed payload shapes, decision enforcement, or installer paths.",
+          "OpenHands loads .openhands/hooks.json from the active working folder only and does not search parent folders, so run `agent-hooks install --harness openhands` from the project root."
+        ]
+      },
+      "unavailable": [
+        "PermissionRequest",
+        "PostToolUseFailure",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "TurnStart",
+        "TurnEnd",
+        "PreCompact",
+        "PostCompact",
+        "Interrupt"
+      ]
+    }
+  }
+}

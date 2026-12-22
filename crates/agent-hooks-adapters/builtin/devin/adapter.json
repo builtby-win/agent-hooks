@@ -1,0 +1,137 @@
+{
+  "id": "devin",
+  "display_name": "Devin CLI",
+  "aliases": ["devin-cli", "devin_cli", "devin-local", "windsurf-devin"],
+  "default_version": "v1",
+  "unverified": true,
+  "detect": {
+    "harness_hint": ["devin", "devin-cli", "devin_cli", "devin-local", "windsurf-devin"],
+    "payload_keys_any": [
+      ["session_id", "prompt_id"],
+      ["context_usage_percent", "context_window_size"]
+    ],
+    "event_names": [
+      "SessionStart",
+      "SessionTitle",
+      "SessionEnd",
+      "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "PermissionRequest",
+      "Stop",
+      "PreCompact",
+      "PostCompaction"
+    ]
+  },
+  "presence": {
+    "paths": ["~/.config/devin", "~/.devin"],
+    "binaries": ["devin"]
+  },
+  "versions": {
+    "v1": {
+      "agent_cli": {
+        "executables": ["devin"],
+        "documentation": [
+          "https://docs.devin.ai/cli/extensibility/hooks/overview",
+          "https://docs.devin.ai/cli/essential-commands"
+        ],
+        "recipe_source": "https://docs.devin.ai/cli/essential-commands",
+        "start": {"argv": ["devin", "--", "{prompt}"]},
+        "exec": {"argv": ["devin", "-p", "{prompt}"]}
+      },
+      "install": [
+        {
+          "op": "json_hooks",
+          "paths": ["~/.config/devin/config.json", ".devin/config.json"],
+          "create": true,
+          "root": "hooks.{event}",
+          "entry_shape": "group",
+          "entry": {
+            "type": "command",
+            "command": "agent-hooks hook devin --event {event}",
+            "timeout": 30
+          },
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600},
+            "PermissionRequest": {"timeout": 600},
+            "UserPromptSubmit": {"timeout": 600},
+            "Stop": {"timeout": 600}
+          }
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "SessionTitle": {"lifecycle": "Notification", "capability": "observe"},
+        "SessionEnd": {"lifecycle": "SessionEnd", "capability": "observe"},
+        "UserPromptSubmit": {"lifecycle": "UserPromptSubmit", "capability": "gate", "verdicts": ["allow", "deny"]},
+        "PreToolUse": {"lifecycle": "PreToolUse", "capability": "gate", "verdicts": ["allow", "deny"]},
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "PermissionRequest": {"lifecycle": "PermissionRequest", "capability": "gate", "verdicts": ["allow", "deny"]},
+        "Stop": {"lifecycle": "Stop", "capability": "continue"},
+        "PreCompact": {"lifecycle": "PreCompact", "capability": "observe"},
+        "PostCompaction": {"lifecycle": "PostCompact", "capability": "observe"}
+      },
+      "extraction": {
+        "session_id": ["session_id"],
+        "prompt": ["prompt"],
+        "tool_name": ["tool_name"],
+        "tool_input": ["tool_input"],
+        "tool_output": ["tool_response.output", "tool_response"],
+        "error": ["tool_response.error"],
+        "success": ["tool_response.success"],
+        "summary": ["summary", "reason", "title", "source"],
+        "session_title": ["title"]
+      },
+      "extraction_overrides": {
+        "UserPromptSubmit": {"flavor_text": ["prompt"]},
+        "PostToolUse": {"flavor_text": ["tool_response.output", "tool_response.error"]},
+        "PostCompaction": {"flavor_text": ["summary"]},
+        "SessionTitle": {"flavor_text": ["title"]},
+        "SessionEnd": {"flavor_text": ["reason"]}
+      },
+      "response": {
+        "mode": "json",
+        "gate": {
+          "allow": {"decision": "approve"},
+          "deny": {"decision": "block", "reason": "{reason?}"}
+        },
+        "observe": {},
+        "defer_overrides": {
+          "PreToolUse": {},
+          "PermissionRequest": {},
+          "UserPromptSubmit": {}
+        },
+        "continue": {
+          "continue": {"decision": "block", "reason": "{reason}"},
+          "stop": {}
+        },
+        "inject": {
+          "SessionStart": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}},
+          "UserPromptSubmit": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}},
+          "PostToolUse": {"hookSpecificOutput": {"hookEventName": "{event}", "additionalContext": "{additional_context}"}}
+        }
+      },
+      "ask_tools": ["ask_user_question"],
+      "unavailable": [
+        "PostToolUseFailure",
+        "SubagentStart",
+        "SubagentStop",
+        "TurnStart",
+        "TurnEnd",
+        "Interrupt",
+        "PreLLMCall",
+        "PostLLMCall",
+        "PostToolBatch",
+        "ToolUseStart"
+      ],
+      "notes": {
+        "post_install": [
+          "Devin CLI reads hooks from ~/.config/devin/config.json (%APPDATA%\\devin\\config.json on Windows) and project .devin/config.json.",
+          "Run /hooks inside Devin to verify the installed hooks are loaded.",
+          "If Claude Code hooks are also installed, Devin reads .claude/ hook configs by default unless read_config_from.claude is disabled in user config."
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "id": "crush",
+  "display_name": "Crush",
+  "aliases": ["charm-crush", "charmbracelet-crush", "crush-cli"],
+  "unverified": true,
+  "presence": {"paths": ["~/.config/crush"], "binaries": ["crush"]},
+  "default_version": "v1",
+  "detect": {
+    "harness_hint": ["crush", "charm-crush", "charmbracelet-crush", "crush-cli"],
+    "payload_keys_any": [["event", "hook_event_name", "session_id"]],
+    "event_names": [
+      "SessionStart",
+      "SessionEnd",
+      "TurnStart",
+      "TurnEnd",
+      "PreToolUse",
+      "PostToolUse",
+      "PostToolUseFailure",
+      "PermissionRequest",
+      "PermissionResult",
+      "StopFailure",
+      "Interrupt",
+      "PreCompact",
+      "PostCompact"
+    ]
+  },
+  "versions": {
+    "v1": {
+      "install": [
+        {
+          "op": "json_hooks",
+          "paths": ["~/.config/crush/crush.json", ".crush.json", "crush.json"],
+          "create": true,
+          "root": "hooks.{event}",
+          "entry_shape": "flat",
+          "entry": {
+            "name": "agent-hooks",
+            "command": "agent-hooks hook crush --event {event}",
+            "timeout": 30
+          },
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600},
+            "PreCompact": {"timeout": 600}
+          }
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "SessionEnd": {"lifecycle": "SessionEnd", "capability": "observe"},
+        "TurnStart": {"lifecycle": "TurnStart", "capability": "observe"},
+        "TurnEnd": {"lifecycle": "TurnEnd", "capability": "observe"},
+        "PreToolUse": {
+          "lifecycle": "PreToolUse",
+          "capability": "gate",
+          "verdicts": ["allow", "deny"]
+        },
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "PostToolUseFailure": {
+          "lifecycle": "PostToolUseFailure",
+          "capability": "observe"
+        },
+        "PermissionRequest": {
+          "lifecycle": "PermissionRequest",
+          "capability": "observe"
+        },
+        "PermissionResult": {
+          "lifecycle": "Notification",
+          "capability": "observe"
+        },
+        "StopFailure": {"lifecycle": "StopFailure", "capability": "observe"},
+        "Interrupt": {"lifecycle": "Interrupt", "capability": "observe"},
+        "PreCompact": {
+          "lifecycle": "PreCompact",
+          "capability": "gate",
+          "verdicts": ["allow", "deny"]
+        },
+        "PostCompact": {"lifecycle": "PostCompact", "capability": "observe"}
+      },
+      "extraction": {
+        "session_id": ["session_id"],
+        "cwd": ["cwd"],
+        "tool_name": ["tool_name"],
+        "tool_input": ["tool_input"],
+        "tool_output": ["tool_response"],
+        "tool_call_id": ["tool_use_id"],
+        "error": ["error"],
+        "summary": [
+          "last_assistant_message",
+          "error",
+          "reason",
+          "decision",
+          "trigger",
+          "source"
+        ],
+        "assistant_message": ["last_assistant_message"]
+      },
+      "extraction_overrides": {
+        "TurnEnd": {"flavor_text": ["last_assistant_message"]},
+        "PostToolUse": {"flavor_text": ["tool_response"]},
+        "PostToolUseFailure": {"flavor_text": ["error"]},
+        "StopFailure": {"flavor_text": ["error"]},
+        "PermissionResult": {"flavor_text": ["decision"]},
+        "SessionEnd": {"flavor_text": ["reason"]}
+      },
+      "response": {
+        "mode": "json",
+        "gate": {
+          "allow": {"decision": "allow"},
+          "deny": {"decision": "deny", "reason": "{reason?}"}
+        },
+        "observe": {},
+        "defer_overrides": {"PreToolUse": {}, "PreCompact": {}},
+        "inject": {
+          "PreToolUse": {"context": "{additional_context}"},
+          "PostToolUse": {"context": "{additional_context}"},
+          "PostToolUseFailure": {"context": "{additional_context}"},
+          "TurnStart": {"context": "{additional_context}"}
+        }
+      },
+      "unavailable": [
+        "UserPromptSubmit",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "PreLLMCall",
+        "PostLLMCall",
+        "PostToolBatch",
+        "ToolUseStart"
+      ],
+      "notes": {
+        "post_install": [
+          "Crush loads hooks from ~/.config/crush/crush.json and project .crush.json or crush.json (or crushrc).",
+          "Restart or reload Crush to pick up newly installed hooks."
+        ]
+      }
+    }
+  }
+}

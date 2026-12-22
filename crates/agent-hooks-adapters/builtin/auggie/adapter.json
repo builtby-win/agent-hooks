@@ -1,0 +1,141 @@
+{
+  "id": "auggie",
+  "display_name": "Auggie",
+  "aliases": ["augment", "augment-cli", "augment-code", "augment_code"],
+  "default_version": "v1",
+  "unverified": true,
+  "detect": {
+    "harness_hint": ["auggie", "augment", "augment-cli", "augment-code", "augment_code"],
+    "payload_keys_any": [
+      ["hook_type", "conversation_id"],
+      ["agent_stop_cause"],
+      ["is_mcp_tool", "conversation_id"]
+    ],
+    "event_names": [
+      "PreToolUse",
+      "PostToolUse",
+      "Stop",
+      "SessionStart",
+      "SessionEnd",
+      "PromptSubmit",
+      "Notification"
+    ]
+  },
+  "presence": {
+    "paths": ["~/.augment"],
+    "binaries": ["auggie"]
+  },
+  "versions": {
+    "v1": {
+      "agent_cli": {
+        "executables": ["auggie"],
+        "documentation": ["https://docs.augmentcode.com/cli/hooks"],
+        "recipe_source": "auggie --help (Auggie 0.19.0); https://docs.augmentcode.com/cli/hooks",
+        "resume": {"argv": ["auggie", "--resume", "{session_ref}"], "session_ref": "id"},
+        "start": {"argv": ["auggie", "{prompt}"]},
+        "exec": {"argv": ["auggie", "--print", "{prompt}"]},
+        "model_args": ["--model", "{model}"]
+      },
+      "install": [
+        {
+          "op": "json_hooks",
+          "paths": [
+            "~/.augment/settings.json",
+            ".augment/settings.json",
+            ".augment/settings.local.json"
+          ],
+          "create": true,
+          "root": "hooks.{event}",
+          "entry_shape": "group",
+          "entry": {
+            "type": "command",
+            "command": "agent-hooks hook auggie --event {event}",
+            "timeout": 10000
+          },
+          "dedupe": "command_subset",
+          "entry_overrides": {
+            "PreToolUse": {"timeout": 600000}
+          }
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "SessionEnd": {"lifecycle": "SessionEnd", "capability": "observe"},
+        "PromptSubmit": {"lifecycle": "UserPromptSubmit", "capability": "observe"},
+        "PreToolUse": {
+          "lifecycle": "PreToolUse",
+          "capability": "gate",
+          "verdicts": ["allow", "deny"]
+        },
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "Stop": {"lifecycle": "Stop", "capability": "observe"},
+        "Notification": {"lifecycle": "Notification", "capability": "observe"}
+      },
+      "extraction": {
+        "session_id": ["conversation_id", "session_id"],
+        "cwd": ["cwd", "workspace_roots"],
+        "prompt": ["user_prompt", "conversation.userPrompt", "prompt"],
+        "tool_name": ["tool_name"],
+        "tool_input": ["tool_input"],
+        "tool_output": ["tool_output", "tool_result"],
+        "error": ["tool_error", "error"],
+        "summary": ["notification_message", "conversation.agentTextResponse", "agent_stop_cause"],
+        "assistant_message": ["conversation.agentTextResponse"]
+      },
+      "extraction_overrides": {
+        "PromptSubmit": {
+          "flavor_text": ["user_prompt"]
+        },
+        "PostToolUse": {
+          "flavor_text": ["tool_output", "tool_error"]
+        },
+        "Stop": {
+          "flavor_text": ["conversation.agentTextResponse", "agent_stop_cause"]
+        },
+        "Notification": {
+          "flavor_text": ["notification_message"]
+        }
+      },
+      "response": {
+        "mode": "json",
+        "gate": {
+          "allow": {},
+          "deny": {
+            "hookSpecificOutput": {
+              "hookEventName": "{event}",
+              "permissionDecision": "deny",
+              "permissionDecisionReason": "{reason?}"
+            }
+          }
+        },
+        "observe": {},
+        "inject": {
+          "PostToolUse": {
+            "hookSpecificOutput": {
+              "hookEventName": "{event}",
+              "additionalContext": "{additional_context}"
+            }
+          }
+        }
+      },
+      "unavailable": [
+        "PermissionRequest",
+        "PostToolUseFailure",
+        "SubagentStart",
+        "SubagentStop",
+        "TurnStart",
+        "TurnEnd",
+        "PreCompact",
+        "PostCompact",
+        "Interrupt"
+      ],
+      "notes": {
+        "post_install": [
+          "Auggie runs SessionStart, SessionEnd, PromptSubmit, Stop, and Notification hooks asynchronously in the background, so their output is advisory; only PreToolUse runs synchronously and can block a tool call.",
+          "PreToolUse currently supports only `permissionDecision: \"deny\"`; allow and ask are not yet implemented, so allow emits empty JSON and ask fails safe to deny.",
+          "Restart Auggie if it is already running so it reloads hooks from settings.json."
+        ]
+      }
+    }
+  }
+}

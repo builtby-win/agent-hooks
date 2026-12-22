@@ -10,7 +10,7 @@ One binary, two core jobs and one optional extra:
 
 ```mermaid
 flowchart LR
-    C["Claude Code"] & U["Cursor"] & X["Codex"] & M["+ 18 more"] --> AH["agent-hooks shim\nper-harness dialect in/out"]
+    C["Claude Code"] & U["Cursor"] & X["Codex"] & M["+ 22 more"] --> AH["agent-hooks shim\nper-harness dialect in/out"]
     AH --> N["normalized AgentEvent\nSessionStart · PreToolUse · Stop"]
     N --> L["local hooks<br/>no daemon"]
     N --> D["daemon<br/>JSON-RPC stream"]
@@ -20,7 +20,7 @@ flowchart LR
     class AH core
 ```
 
-**You do not need the daemon.** The shim plus local hooks (`~/.agent-hooks/hooks.json`) is the product: same file across all 21 harnesses, with hold-and-ask, allow/deny, context injection and status all available to a hook command. An app integrates by registering its own command there; see [Embedding agent-hooks in an app](docs/embedding.md). Add the daemon only for the three cases above.
+**You do not need the daemon.** The shim plus local hooks (`~/.agent-hooks/hooks.json`) is the product: same file across all 25 harnesses, with hold-and-ask, allow/deny, context injection and status all available to a hook command. An app integrates by registering its own command there; see [Embedding agent-hooks in an app](docs/embedding.md). Add the daemon only for the three cases above.
 
 ---
 
@@ -52,10 +52,13 @@ Source of truth: `crates/agent-hooks-adapters/builtin/*/adapter.json`. `agent-ho
 | Harness | Adapter ID | Hook config written by installer | Install mechanism | Status |
 | :-- | :-- | :-- | :-- | :-- |
 | Amp | `amp` (`ampcode`, `sourcegraph-amp`, `sourcegraph_amp`) | `~/.config/amp/plugins` | `stage_assets` | Verified (0.0.1797033668-g03c7eb) |
+| Auggie | `auggie` (`augment`, `augment-cli`, `augment-code`, `augment_code`) | `~/.augment/settings.json`, `.augment/settings.json`, `.augment/settings.local.json` | `json_hooks, group` | Docs-only |
 | Claude Code | `claude-code` (`claude`, `anthropic`, `claude_code`) | `~/.claude/settings.json`, `.claude/settings.json` | `json_hooks, matcher_group` | Verified (2.1.347) |
 | Codex | `codex` (`openai-codex`, `codex-cli`) | `~/.codex/hooks.json`, `.codex/hooks.json` | `json_hooks, matcher_group` | Verified (0.177.4) |
 | Command Code | `command-code` (`commandcode`, `command_code`, `cmd`) | `~/.commandcode/settings.json`, `.commandcode/settings.json` | `json_hooks, group` | Verified (1.96.1) |
+| Crush | `crush` (`charm-crush`, `charmbracelet-crush`, `crush-cli`) | `~/.config/crush/crush.json`, `.crush.json`, `crush.json` | `json_hooks, flat` | Docs-only |
 | Cursor | `cursor` (`cursor-agent`, `cursor-cli`) | `~/.cursor/hooks.json`, `.cursor/hooks.json` | `json_hooks, flat` | Verified (2026.11.13-eacade1) |
+| Devin CLI | `devin` (`devin-cli`, `devin_cli`, `devin-local`, `windsurf-devin`) | `~/.config/devin/config.json`, `.devin/config.json` | `json_hooks, group` | Docs-only |
 | Factory Droid | `droid` (`factory-droid`, `factory_droid`, `factory`) | `~/.factory/hooks.json`, `.factory/hooks.json` | `json_hooks, matcher_group` | Docs-only |
 | fx | `fx` (`fx-cli`, `vercel-fx`) | `~/.fx/hooks.json`, `~/.fx/settings.json` | `json_hooks, matcher_group`; `json_edit` | Verified (0.0.20) |
 | Gemini CLI | `gemini-cli` (`gemini`, `google-gemini`, `gemini_cli`) | `~/.gemini/settings.json` | `json_hooks, matcher_group` | Verified (0.50.0) |
@@ -69,6 +72,7 @@ Source of truth: `crates/agent-hooks-adapters/builtin/*/adapter.json`. `agent-ho
 | Muse | `muse` (`muse-code`, `muse-cli`) | `~/.config/muse/settings.json`, `.muse/hooks.json` | `json_hooks, matcher_group` | Verified (1.4.28) |
 | Oh My Pi | `omp` (`oh-my-pi`, `oh_my_pi`) | `$XDG_DATA_HOME/agent-hooks/plugins/oh-my-pi` | `stage_assets`; `run_command` | Verified (19.6.1) |
 | OpenCode | `opencode` (`opencode-ai`) | `~/.config/opencode/plugins` | `stage_assets` | Verified (2.1.4) |
+| OpenHands | `openhands` (`openhands-cli`, `openhands_cli`, `open-hands`) | `.openhands/hooks.json` | `json_hooks, matcher_group` | Docs-only |
 | Pi | `pi` (`pi-agent`, `pi_agent`) | `~/.pi/agent/extensions` | `stage_assets` | Verified (1.2.0) |
 | Qoder | `qoder` (`qoder-cli`, `qoder_cli`) | `~/.qoder/settings.json`, `.qoder/settings.json`, `.qoder/settings.local.json` | `json_hooks, matcher_group` | Docs-only |
 | Qwen Code | `qwen-code` (`qwen`, `qwen_code`, `qwen-cli`, `qwen_cli`) | `~/.qwen/settings.json`, `.qwen/settings.json` | `json_hooks, matcher_group` | Docs-only |
@@ -972,7 +976,7 @@ Per-event quirks go in `extraction_overrides`. Transcript sources include `{"tra
 
 Normalized events may include `flavor_text`: meaningful text from that hook's raw payload, trimmed and limited to 300 Unicode characters. Consumers can display it without interpreting harness-specific keys, including daemon subscribers whose events omit `raw_event`. Missing or blank text is omitted; lifecycle/status labels, session IDs, and arbitrary JSON are not invented as a fallback.
 
-All 21 builtin adapters configure per-hook sources for available prompts, assistant summaries, tool results/descriptions, notifications, or errors. Availability depends on what the native hook actually supplies; docs-only adapters remain unverified against their live harness. pi/OMP forward the latest assistant content from native message lists, and OpenCode forwards chat output parts. Text arrays are joined in order; tool-use, image, and other non-text blocks are ignored.
+All 25 builtin adapters configure per-hook sources for available prompts, assistant summaries, tool results/descriptions, notifications, or errors. Availability depends on what the native hook actually supplies; docs-only adapters remain unverified against their live harness. pi/OMP forward the latest assistant content from native message lists, and OpenCode forwards chat output parts. Text arrays are joined in order; tool-use, image, and other non-text blocks are ignored.
 
 Configure `extraction.flavor_text` for adapter-wide raw paths or override a specific hook:
 

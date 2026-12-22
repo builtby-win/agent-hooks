@@ -82,7 +82,18 @@
         "unavailable": { "type": "array", "items": { "type": "string" } },
         "ask_tools": { "type": "array", "items": { "anyOf": [{ "type": "string" }, { "type": "object", "required": ["tool"], "properties": { "tool": { "type": "string" }, "questions": { "type": "string" }, "text": { "type": "string" }, "options": { "type": "string" }, "label": { "type": "string" }, "id": { "type": "string" } }, "additionalProperties": false }] }, "description": "Tool names whose PreToolUse input carries user questions to lift into a normalized Question prompt (e.g. omp ask, AskUserQuestion)" },
         "ignore_cwd_patterns": { "type": "array", "items": { "type": "string" }, "description": "Patterns in cwd candidate paths that should be rejected (e.g. '.gemini') and resolved via ancestor or git worktree search" },
+        "ignore_when": { "type": "array", "items": { "$ref": "#/$defs/IgnoreRule" }, "description": "Payloads the harness fires for work the user never started (e.g. Codex realtime-voice threads). Any matching rule drops the event as Ignored." },
+        "host_timeout_secs": { "type": "integer", "minimum": 1, "description": "Seconds the host waits for one hook when its written entries carry no timeout (e.g. Kiro's 30s host default). Used for the shim's budget only; never written into host config." },
         "notes": { "$ref": "#/$defs/Notes" }
+      }
+    },
+    "IgnoreRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Matches any object nested in the payload whose string fields equal all entries in `fields` (ASCII case-insensitive) and, if set, whose own string values contain `any_value_contains`.",
+      "properties": {
+        "fields": { "type": "object", "additionalProperties": { "type": "string" } },
+        "any_value_contains": { "type": "string" }
       }
     },
     "AgentCliSpec": {
@@ -256,6 +267,16 @@
           "type": "string",
           "enum": ["deny_block_reason"],
           "description": "Custom strategy for delivering structured question answers back to the agent harness (e.g. deny_block_reason for Codex)"
+        },
+        "defer_overrides": {
+          "type": "object",
+          "description": "Per-lifecycle output for a `defer` decision; absent keys fall back to `observe`.",
+          "additionalProperties": true
+        },
+        "inject": {
+          "type": "object",
+          "description": "Per-event (host event name, else lifecycle) template carrying `PromptDecision.additional_context` to the model. Supported placeholders: `{additional_context}`, `{event}`.",
+          "additionalProperties": true
         }
       }
     },
@@ -291,7 +312,7 @@
     },
     "EntryShape": {
       "type": "string",
-      "enum": ["flat", "matcher_group", "group", "named"]
+      "enum": ["flat", "matcher_group", "group", "named", "command"]
     },
     "EditMode": {
       "type": "string",
@@ -383,7 +404,9 @@
             "paths": { "type": "array", "items": { "type": "string" } },
             "pointer": { "type": "string" },
             "mode": { "$ref": "#/$defs/EditMode" },
-            "value": {}
+            "value": {},
+            "restore_on_uninstall": { "type": "boolean", "default": false, "description": "`set` only: record the previous value so uninstall can restore it or remove a key we added." },
+            "only_if_sole_json": { "type": "string", "description": "Skip the edit while the directory of this file holds any other `*.json` file." }
           }
         },
         {

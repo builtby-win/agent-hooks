@@ -132,12 +132,59 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-fn scaffold_template(id: &str) -> serde_json::Value {
+fn scaffold_template(id: &str, extends: Option<&str>) -> serde_json::Value {
+    if let Some(base) = extends {
+        return serde_json::json!({
+            "id": id,
+            "display_name": id,
+            "aliases": [],
+            "default_version": "v1",
+            "extends": base,
+            "unverified": true,
+            "presence": {
+                "paths": [format!("~/.{id}")],
+                "binaries": [id]
+            },
+            "detect": {
+                "harness_hint": [id],
+                "payload_keys_any": [],
+                "event_names": []
+            },
+            "versions": {
+                "v1": {
+                    "install": [
+                        {
+                            "op": "json_hooks",
+                            "paths": [format!("~/.{id}/hooks.json"), format!(".{id}/hooks.json")],
+                            "create": true,
+                            "root": "hooks.{event}",
+                            "entry_shape": "matcher_group",
+                            "entry": {
+                                "type": "command",
+                                "command": format!("agent-hooks hook {id} --event {{event}}"),
+                                "timeout": 600
+                            },
+                            "dedupe": "command_subset",
+                            "entry_overrides": {}
+                        }
+                    ],
+                    "notes": {
+                        "post_install": []
+                    }
+                }
+            }
+        });
+    }
     serde_json::json!({
         "id": id,
         "display_name": id,
         "aliases": [],
         "default_version": "v1",
+        "unverified": true,
+        "presence": {
+            "paths": [format!("~/.{id}")],
+            "binaries": [id]
+        },
         "detect": {
             "harness_hint": [id],
             "payload_keys_any": [],
@@ -184,10 +231,34 @@ fn scaffold_template(id: &str) -> serde_json::Value {
                         "stop": {}
                     }
                 },
-                "unavailable": ["PermissionRequest", "Notification", "TurnStart", "TurnEnd"]
+                "unavailable": ["PermissionRequest", "Notification", "TurnStart", "TurnEnd"],
+                "notes": {
+                    "post_install": []
+                }
             }
         }
     })
+}
+
+/// Resolve `extends` for a standalone manifest (which may live at an arbitrary
+/// file path outside the discovery tiers) by placing it ahead of the loaded
+/// tier set so it shadows any same-id lower-tier entry.
+fn resolve_manifest(manifest: AdapterManifest) -> anyhow::Result<AdapterManifest> {
+    if manifest.extends.is_none() {
+        return Ok(manifest);
+    }
+    let id = manifest.id.clone();
+    let mut all = Vec::new();
+    all.push(manifest);
+    for m in AdapterManifest::load_tiered() {
+        if m.id != id {
+            all.push(m);
+        }
+    }
+    AdapterManifest::resolve_all(&all)?
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| anyhow::anyhow!("extends base resolution failed for '{id}'"))
 }
 
 fn cmd_new(args: AdapterNewArgs) -> anyhow::Result<()> {
@@ -197,8 +268,12 @@ fn cmd_new(args: AdapterNewArgs) -> anyhow::Result<()> {
             args.id
         );
     }
-    let tier = user_adapters_dir()
-        .ok_or_else(|| anyhow::anyhow!("cannot determine home directory for user adapter tier"))?;
+    let tier = match args.dir {
+        Some(dir) => dir,
+        None => user_adapters_dir().ok_or_else(|| {
+            anyhow::anyhow!("cannot determine home directory for user adapter tier")
+        })?,
+    };
     // Per-adapter folder: manifest + its fixtures travel together, so two
     // custom adapters in the same tier never collide.
     let dir = tier.join(&args.id);
@@ -207,10 +282,10 @@ fn cmd_new(args: AdapterNewArgs) -> anyhow::Result<()> {
     if dest.exists() {
         anyhow::bail!("{} already exists — refusing to overwrite", dest.display());
     }
-    let template = scaffold_template(&args.id);
-    // Template must itself validate (fail fast on schema drift).
+    let template = scaffold_template(&args.id, args.extends.as_deref());
+    // Template must itself validate (fail fast on schema drift or bad --extends).
     let text = serde_json::to_string_pretty(&template)?;
-    let manifest = AdapterManifest::parse(&text)?;
+    let manifest = resolve_manifest(AdapterManifest::parse(&text)?)?;
     let failures = validate_manifest(&manifest);
     let errors: Vec<&String> = failures
         .iter()
@@ -223,9 +298,9 @@ fn cmd_new(args: AdapterNewArgs) -> anyhow::Result<()> {
     println!("wrote {}", dest.display());
     println!("next steps:");
     println!(
-        "  1. capture real payloads: agent-hooks hook --capture-fixtures {} --harness {} ...",
-        dir.join("fixtures").display(),
-        args.id
+        "  1. capture real payloads: echo '<payload>' | agent-hooks hook {} --event <HostEvent> --capture-fixtures {}",
+        args.id,
+        dir.join("fixtures").display()
     );
     println!("  2. annotate fixtures in {}/fixtures/", dir.display());
     println!("  3. agent-hooks adapter validate {}", dest.display());
@@ -258,6 +333,15 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
     let Some(vs) = manifest.versions.get(&manifest.default_version) else {
         return checks;
     };
+
+    checks.push((
+        "events map is non-empty".to_string(),
+        if vs.events.is_empty() {
+            Err("version must declare at least one host event".to_string())
+        } else {
+            Ok(())
+        },
+    ));
 
     // every events value maps to a known lifecycle
     for (host_event, spec) in &vs.events {
@@ -337,6 +421,14 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
                         },
                     ));
                 }
+                checks.push((
+                    format!("install[{i}].toml_hooks root interpolates event: {root}"),
+                    if root.contains("{event}") {
+                        Ok(())
+                    } else {
+                        Err("root must contain {event}".to_string())
+                    },
+                ));
                 // Dry-run: serialize a sample table via toml_edit, prove it re-parses.
                 match render_toml_hooks_sample(vs.events.keys(), root, entry) {
                     Ok(text) => match text.parse::<toml_edit::Document>() {
@@ -503,6 +595,38 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
                         Ok(())
                     },
                 ));
+                let missing_fields: Vec<&str> = [
+                    ("event", spec.event.as_str()),
+                    ("session_field", spec.session_field.as_str()),
+                    ("pending_field", spec.pending_field.as_str()),
+                    ("state_field", spec.state_field.as_str()),
+                    ("idle_state", spec.idle_state.as_str()),
+                ]
+                .into_iter()
+                .filter_map(|(k, v)| if v.trim().is_empty() { Some(k) } else { None })
+                .collect();
+                checks.push((
+                    format!("install[{i}].status_line required fields are non-empty"),
+                    if missing_fields.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(format!("empty field(s): {}", missing_fields.join(", ")))
+                    },
+                ));
+                let maps_status_event = ["ApprovalPending", "ApprovalResolved", "TurnInterrupted"]
+                    .iter()
+                    .any(|ev| vs.events.contains_key(*ev));
+                checks.push((
+                    format!("install[{i}].status_line maps approval/interruption events"),
+                    if maps_status_event {
+                        Ok(())
+                    } else {
+                        Err(
+                            "events must map at least one of ApprovalPending, ApprovalResolved, TurnInterrupted"
+                                .to_string(),
+                        )
+                    },
+                ));
             }
         }
     }
@@ -541,6 +665,12 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
                 check_placeholders(ask),
             ));
         }
+    }
+    for (event_or_lc, template) in &vs.response.inject {
+        checks.push((
+            format!("response.inject[{event_or_lc}] uses only supported placeholders"),
+            check_inject_placeholders(template),
+        ));
     }
     // verdicts/ask-template contradiction: a dead ask template mislabels the contract.
     // Effective ask = the lifecycle's override ask when an override exists, else the
@@ -807,22 +937,52 @@ fn check_placeholders(template: &serde_json::Value) -> Result<(), String> {
     }
 }
 
+/// `response.inject` templates support only `{additional_context}` and `{event}`.
+fn check_inject_placeholders(template: &serde_json::Value) -> Result<(), String> {
+    fn walk(value: &serde_json::Value, bad: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => {
+                let mut rest = s.as_str();
+                while let Some(open) = rest.find('{') {
+                    rest = &rest[open + 1..];
+                    if let Some(close) = rest.find('}') {
+                        let name = &rest[..close];
+                        if !matches!(name, "" | "additional_context" | "event") {
+                            bad.push(format!("{{{name}}}"));
+                        }
+                        rest = &rest[close + 1..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, bad);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (_, v) in map {
+                    walk(v, bad);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut bad = Vec::new();
+    walk(template, &mut bad);
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unknown inject placeholders: {}", bad.join(", ")))
+    }
+}
+
 fn cmd_validate(target: &str) -> anyhow::Result<()> {
     let (manifest, _) = load_target(target)?;
     // `extends` manifests may omit `versions` (inherited from the base), so
-    // validate the fully materialized form against the loaded tier set.
-    let manifest = match manifest.extends.as_deref() {
-        None => manifest,
-        Some(_) => {
-            let all = AdapterManifest::load_tiered();
-            AdapterManifest::resolve_all(&all)?
-                .into_iter()
-                .find(|m| m.id == manifest.id)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("extends base resolution failed for '{}'", manifest.id)
-                })?
-        }
-    };
+    // validate the fully materialized form with `manifest` overriding tiers.
+    let manifest = resolve_manifest(manifest)?;
     let checks = validate_manifest(&manifest);
     let mut failed = 0;
     for (name, result) in &checks {
@@ -846,18 +1006,10 @@ fn cmd_validate(target: &str) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn cmd_test(target: &str) -> anyhow::Result<()> {
-    let (mut manifest, manifest_path) = load_target(target)?;
+    let (manifest, manifest_path) = load_target(target)?;
     // Materialize `extends` against the full tier set before building the
     // adapter — an extends manifest may have no local `versions` map.
-    if manifest.extends.is_some() {
-        let all = AdapterManifest::load_tiered();
-        manifest = AdapterManifest::resolve_all(&all)?
-            .into_iter()
-            .find(|m| m.id == manifest.id)
-            .ok_or_else(|| {
-                anyhow::anyhow!("extends base resolution failed for '{}'", manifest.id)
-            })?;
-    }
+    let manifest = resolve_manifest(manifest)?;
     let version = manifest.default_version.clone();
     let adapter = DeclarativeAdapter::new(manifest.clone(), version.clone())?;
 
@@ -924,14 +1076,22 @@ fn run_fixture(adapter: &DeclarativeAdapter, id: &str, path: &Path) -> anyhow::R
         serde_json::Value::String(s) => s.clone(),
         _ => serde_json::to_string(&stdin_value)?,
     };
-    // event_hint comes from the payload's own event field, like a real shim call.
-    let event_hint = ["event", "event_hint", "hook_event_name", "hookEventName"]
-        .iter()
-        .find_map(|k| {
-            stdin_value
-                .get(*k)
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
+    // Prefer the top-level `event_hint` / `event` written by
+    // `hook --capture-fixtures`, falling back to event keys inside `stdin`.
+    let event_hint = fixture
+        .get("event_hint")
+        .or_else(|| fixture.get("event"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            ["event", "event_hint", "hook_event_name", "hookEventName"]
+                .iter()
+                .find_map(|k| {
+                    stdin_value
+                        .get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
         });
 
     let input = RawHookInput {
@@ -946,10 +1106,10 @@ fn run_fixture(adapter: &DeclarativeAdapter, id: &str, path: &Path) -> anyhow::R
         .parse_event(&input)
         .map_err(|e| anyhow::anyhow!("parse_event: {e}"))?;
 
-    // expect_event: {"type": "<LifecycleVariant>", ...} (+ optional session_id)
+    // expect_event: {"type": "<LifecycleVariant>", ...}
     if let Some(expect) = fixture.get("expect_event") {
+        let lifecycle_json = serde_json::to_value(&event.lifecycle)?;
         if let Some(want_type) = expect.get("type").and_then(|v| v.as_str()) {
-            let lifecycle_json = serde_json::to_value(&event.lifecycle)?;
             let got_type = lifecycle_json
                 .get("type")
                 .and_then(|v| v.as_str())
@@ -964,6 +1124,60 @@ fn run_fixture(adapter: &DeclarativeAdapter, id: &str, path: &Path) -> anyhow::R
                     "session_id mismatch: expected {want_session}, got {}",
                     event.session_id
                 );
+            }
+        }
+        let lifecycle_data = lifecycle_json.get("data");
+        if let Some(want_tool) = expect.get("tool_name").and_then(|v| v.as_str()) {
+            let got_tool = lifecycle_data
+                .and_then(|d| d.get("tool_name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if got_tool != want_tool {
+                anyhow::bail!("tool_name mismatch: expected {want_tool}, got {got_tool}");
+            }
+        }
+        if let Some(want_prompt) = expect.get("prompt").and_then(|v| v.as_str()) {
+            let got_prompt = lifecycle_data
+                .and_then(|d| d.get("user_prompt"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if got_prompt != want_prompt {
+                anyhow::bail!("prompt mismatch: expected {want_prompt}, got {got_prompt}");
+            }
+        }
+        if let Some(want_cwd) = expect.get("cwd").and_then(|v| v.as_str()) {
+            let got_cwd = event
+                .context
+                .cwd
+                .as_deref()
+                .map(|p| p.to_string_lossy())
+                .unwrap_or_default();
+            if got_cwd != want_cwd {
+                anyhow::bail!("cwd mismatch: expected {want_cwd}, got {got_cwd}");
+            }
+        }
+        if let Some(want_status) = expect.get("status").and_then(|v| v.as_str()) {
+            let got_status = serde_json::to_value(event.status)?
+                .as_str()
+                .unwrap_or("?")
+                .to_string();
+            if !got_status.eq_ignore_ascii_case(want_status) {
+                anyhow::bail!("status mismatch: expected {want_status}, got {got_status}");
+            }
+        }
+        if let Some(want_flavor) = expect.get("flavor_text").and_then(|v| v.as_str()) {
+            let got_flavor = event.flavor_text.as_deref().unwrap_or("");
+            if got_flavor != want_flavor {
+                anyhow::bail!("flavor_text mismatch: expected {want_flavor}, got {got_flavor}");
+            }
+        }
+        if let Some(want_q) = expect.get("questions_count").and_then(|v| v.as_u64()) {
+            let got_q = event
+                .prompt_request()
+                .map(|p| p.questions.len() as u64)
+                .unwrap_or(0);
+            if got_q != want_q {
+                anyhow::bail!("questions_count mismatch: expected {want_q}, got {got_q}");
             }
         }
     }
@@ -1156,8 +1370,9 @@ fn cmd_add(args: AdapterAddArgs) -> anyhow::Result<()> {
         (bytes, manifest)
     };
 
-    // Validate before installing into the user tier.
-    let checks = validate_manifest(&manifest);
+    // Validate before installing into the user tier (resolve `extends` first).
+    let resolved = resolve_manifest(manifest.clone())?;
+    let checks = validate_manifest(&resolved);
     let errors: Vec<String> = checks
         .iter()
         .filter_map(|(name, r)| r.as_ref().err().map(|e| format!("{name}: {e}")))
@@ -1266,4 +1481,105 @@ fn cmd_list(args: AdapterListArgs) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_builtin_manifests_pass_cli_validate() {
+        for manifest in AdapterManifest::load_embedded() {
+            let resolved = resolve_manifest(manifest).expect("builtin extends resolves");
+            let failures: Vec<_> = validate_manifest(&resolved)
+                .into_iter()
+                .filter_map(|(name, res)| res.err().map(|e| format!("{name}: {e}")))
+                .collect();
+            assert!(
+                failures.is_empty(),
+                "builtin '{}' failed adapter validate: {:?}",
+                resolved.id,
+                failures
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_extends_manifest_validates_and_scaffolds() {
+        let dir = tempfile::tempdir().unwrap();
+        cmd_new(AdapterNewArgs {
+            id: "my-claude-clone".into(),
+            extends: Some("claude-code".into()),
+            dir: Some(dir.path().to_path_buf()),
+        })
+        .expect("scaffold --extends claude-code");
+
+        let manifest_path = dir.path().join("my-claude-clone/adapter.json");
+        assert!(manifest_path.is_file());
+        assert!(dir.path().join("my-claude-clone/fixtures").is_dir());
+        cmd_validate(manifest_path.to_str().unwrap()).expect("standalone extends validates");
+    }
+
+    #[test]
+    fn fixture_replay_uses_top_level_event_hint_from_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        cmd_new(AdapterNewArgs {
+            id: "demo-cli".into(),
+            extends: None,
+            dir: Some(dir.path().to_path_buf()),
+        })
+        .unwrap();
+
+        let manifest_path = dir.path().join("demo-cli/adapter.json");
+        let fixture_path = dir.path().join("demo-cli/fixtures/pre-tool.json");
+        // Matches the shape written by `agent-hooks hook --capture-fixtures`:
+        // event_hint is at the top level, NOT inside `stdin`.
+        std::fs::write(
+            &fixture_path,
+            serde_json::json!({
+                "harness": "demo-cli",
+                "event_hint": "preToolUse",
+                "stdin": {
+                    "session_id": "sess-42",
+                    "tool_name": "Edit",
+                    "tool_input": {"path": "README.md"}
+                },
+                "expect_event": {
+                    "type": "PreToolUse",
+                    "session_id": "sess-42",
+                    "tool_name": "Edit",
+                    "status": "running"
+                },
+                "decision": {
+                    "allow": false,
+                    "custom_input": "blocked in test"
+                },
+                "expect_response": {
+                    "decision": "deny",
+                    "reason": "blocked in test"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        cmd_test(manifest_path.to_str().unwrap()).expect("fixture replay passes");
+    }
+
+    #[test]
+    fn validate_rejects_unknown_inject_placeholder() {
+        let mut v = scaffold_template("bad-inject", None);
+        v["versions"]["v1"]["response"]["inject"] = serde_json::json!({
+            "SessionStart": {"note": "{bogus}"}
+        });
+        let manifest = AdapterManifest::parse(&v.to_string()).unwrap();
+        let errs: Vec<_> = validate_manifest(&manifest)
+            .into_iter()
+            .filter_map(|(k, r)| r.err().map(|e| format!("{k}: {e}")))
+            .collect();
+        assert!(
+            errs.iter().any(|e| e.contains("{bogus}")),
+            "expected inject placeholder error, got {errs:?}"
+        );
+    }
 }

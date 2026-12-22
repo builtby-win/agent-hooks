@@ -500,7 +500,7 @@ pub struct AdapterArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AdapterCommands {
-    /// Scaffold a new adapter manifest (`<id>.json`) plus a `fixtures/` dir
+    /// Scaffold a new adapter manifest (`<id>/adapter.json`) plus a `fixtures/` dir
     New(AdapterNewArgs),
     /// Validate a manifest file or builtin id (schema + structural checks)
     Validate(AdapterTargetArgs),
@@ -516,6 +516,14 @@ pub enum AdapterCommands {
 pub struct AdapterNewArgs {
     /// Adapter id, e.g. `myagent` (lowercase letters, digits, `-`/`_`)
     pub id: String,
+
+    /// Base builtin/user/project adapter id to inherit from via `extends`
+    #[arg(long, value_name = "BASE_ID")]
+    pub extends: Option<String>,
+
+    /// Parent directory to scaffold `<id>/adapter.json` into (defaults to ~/.config/agent-hooks/adapters)
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]

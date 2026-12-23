@@ -1025,7 +1025,8 @@ fn detect_tty() -> Option<String> {
     None
 }
 
-/// The harness that ran this hook (or the shell it used to), still alive after the shim exits.
+/// The harness that ran this hook, still alive after the shim exits. Unix shells exec a lone
+/// command, so it is the parent.
 #[cfg(unix)]
 fn get_ppid() -> Option<u32> {
     Some(std::os::unix::process::parent_id())
@@ -1080,23 +1081,54 @@ fn get_ppid() -> Option<u32> {
             dw_flags: 0,
             sz_exe_file: [0u16; 260],
         };
-        let mut parent = None;
+        let mut processes = std::collections::HashMap::new();
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
-                if entry.th32_process_id == me {
-                    if entry.th32_parent_process_id != 0 {
-                        parent = Some(entry.th32_parent_process_id);
-                    }
-                    break;
-                }
+                let len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                processes.insert(
+                    entry.th32_process_id,
+                    (
+                        entry.th32_parent_process_id,
+                        String::from_utf16_lossy(&entry.sz_exe_file[..len]),
+                    ),
+                );
                 if Process32NextW(snap, &mut entry) == 0 {
                     break;
                 }
             }
         }
         CloseHandle(snap);
-        parent
+        first_non_shell_ancestor(me, &processes)
     }
+}
+
+/// Windows shells cannot exec, so the one that ran the hook stays between it and the harness
+/// and dies with it. `processes` maps a pid to its parent pid and image name.
+#[cfg(any(windows, test))]
+fn first_non_shell_ancestor(
+    pid: u32,
+    processes: &std::collections::HashMap<u32, (u32, String)>,
+) -> Option<u32> {
+    let mut parent = processes.get(&pid)?.0;
+    // Bounded: a reused pid can make the parent links loop.
+    for _ in 0..8 {
+        let Some((grandparent, name)) = processes.get(&parent) else {
+            break;
+        };
+        let name = name.to_ascii_lowercase();
+        if !matches!(
+            name.as_str(),
+            "cmd.exe" | "bash.exe" | "sh.exe" | "pwsh.exe" | "powershell.exe"
+        ) {
+            break;
+        }
+        parent = *grandparent;
+    }
+    (parent != 0).then_some(parent)
 }
 
 fn find_git_root(start: &Path) -> Option<PathBuf> {
@@ -1646,6 +1678,52 @@ fn try_forward_windows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_harness_is_found_past_the_shells_that_ran_the_hook() {
+        let processes = [
+            (4, (3, "agent-hooks.exe")),
+            (3, (2, "bash.exe")),
+            (2, (1, "cmd.exe")),
+            (1, (0, "claude.exe")),
+        ]
+        .into_iter()
+        .map(|(pid, (parent, name))| (pid, (parent, name.to_string())))
+        .collect();
+        assert_eq!(super::first_non_shell_ancestor(4, &processes), Some(1));
+    }
+
+    #[test]
+    fn windows_ancestor_walk_handles_case_cycles_and_missing_parents() {
+        let mk = |rows: &[(u32, (u32, &str))]| {
+            rows.iter()
+                .map(|(pid, (parent, name))| (*pid, (*parent, (*name).to_string())))
+                .collect()
+        };
+        // Case-insensitive shell names.
+        let mixed = mk(&[
+            (4, (3, "agent-hooks.exe")),
+            (3, (2, "PowerShell.exe")),
+            (2, (1, "CMD.EXE")),
+            (1, (0, "codex.exe")),
+        ]);
+        assert_eq!(super::first_non_shell_ancestor(4, &mixed), Some(1));
+
+        // PID cycle terminates within the 8-hop cap without hanging.
+        let cycle = mk(&[
+            (3, (2, "agent-hooks.exe")),
+            (2, (1, "cmd.exe")),
+            (1, (2, "bash.exe")),
+        ]);
+        assert!(super::first_non_shell_ancestor(3, &cycle).is_some());
+
+        // Missing parent stops and returns the last known non-zero parent pid.
+        let missing = mk(&[(3, (2, "agent-hooks.exe")), (2, (99, "cmd.exe"))]);
+        assert_eq!(super::first_non_shell_ancestor(3, &missing), Some(99));
+
+        // Parent pid 0 maps to None.
+        let root_zero = mk(&[(2, (1, "agent-hooks.exe")), (1, (0, "cmd.exe"))]);
+        assert_eq!(super::first_non_shell_ancestor(2, &root_zero), None);
+    }
 
     /// A one-connection daemon on `path` that records the line it got and
     /// answers `reply` after `delay`.

@@ -6,6 +6,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn exists(home: &std::path::Path, cwd: &std::path::Path, id: &str) -> bool {
+    flag(home, cwd, id, "exists")
+}
+
+fn flag(home: &std::path::Path, cwd: &std::path::Path, id: &str, field: &str) -> bool {
     let out = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_agent-hooks")))
         .args(["status", "--json", "--socket"])
         .arg(home.join("none.sock"))
@@ -26,9 +30,9 @@ fn exists(home: &std::path::Path, cwd: &std::path::Path, id: &str) -> bool {
         .expect("installed_hooks")
         .iter()
         .find(|h| h["id"] == id)
-        .unwrap_or_else(|| panic!("no {id} entry"))["exists"]
+        .unwrap_or_else(|| panic!("no {id} entry"))[field]
         .as_bool()
-        .expect("exists")
+        .expect("boolean field")
 }
 
 #[test]
@@ -64,4 +68,14 @@ fn a_cli_in_a_user_bin_dir_off_path_counts_as_present() {
     assert!(exists(home.path(), cwd.path(), "opencode"));
     assert!(exists(home.path(), cwd.path(), "gemini-cli"));
     assert!(exists(home.path(), cwd.path(), "cursor"));
+}
+
+#[test]
+fn project_only_adapters_are_not_user_scoped() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+
+    assert!(!flag(home.path(), cwd.path(), "openhands", "user_scope"));
+    assert!(flag(home.path(), cwd.path(), "codex", "user_scope"));
+    assert!(flag(home.path(), cwd.path(), "omp", "user_scope"));
 }

@@ -32,6 +32,9 @@ struct HarnessStatus {
     unverified: bool,
     config_path: String,
     exists: bool,
+    /// False when every install target is project-relative, so an install
+    /// outside a project reaches no sessions.
+    user_scope: bool,
     installed: bool,
     hook_count: usize,
     /// Every distinct `--socket` the installed hook commands deliver to, in
@@ -382,6 +385,8 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
             unverified: m.unverified,
             config_path: display_path,
             exists: super::install::is_detected(m),
+            user_scope: file_paths.is_empty() && stage_dirs.is_empty()
+                || file_paths.iter().chain(&stage_dirs).any(|p| p.is_absolute()),
             installed,
             hook_count,
             embedded_sockets: {

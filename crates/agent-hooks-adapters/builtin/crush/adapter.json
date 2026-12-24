@@ -3,7 +3,7 @@
   "display_name": "Crush",
   "aliases": ["charm-crush", "charmbracelet-crush", "crush-cli"],
   "unverified": true,
-  "presence": {"paths": ["~/.config/crush"], "binaries": ["crush"]},
+  "presence": {"binaries": ["crush"]},
   "default_version": "v1",
   "detect": {
     "harness_hint": ["crush", "charm-crush", "charmbracelet-crush", "crush-cli"],

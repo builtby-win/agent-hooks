@@ -4,7 +4,7 @@
   "aliases": ["openhands-cli", "openhands_cli", "open-hands"],
   "default_version": "v1",
   "unverified": true,
-  "presence": {"paths": ["~/.openhands"], "binaries": ["openhands"]},
+  "presence": {"binaries": ["openhands"]},
   "detect": {
     "harness_hint": ["openhands", "openhands-cli", "openhands_cli", "open-hands"],
     "payload_keys_any": [["event_type", "working_dir", "session_id"], ["event_type", "working_dir"]],

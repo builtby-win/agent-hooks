@@ -1,6 +1,5 @@
-//! `status` reports an agent as present from its own home directory, even when
-//! agent-hooks has installed nothing for it yet (its hooks file or plugin dir
-//! is created by `install`, so it cannot be the presence signal).
+//! `status` reports an agent as present only when its CLI is installed. Config
+//! files and directories don't count: `install` and sibling tools create them.
 
 use serde_json::Value;
 use std::path::PathBuf;
@@ -33,35 +32,36 @@ fn exists(home: &std::path::Path, cwd: &std::path::Path, id: &str) -> bool {
 }
 
 #[test]
-fn agent_home_dirs_count_as_present_without_installed_hooks() {
+fn config_left_behind_does_not_count_as_present() {
     let home = tempfile::tempdir().unwrap();
     // Not the repo: some adapters also list cwd-relative project configs.
     let cwd = tempfile::tempdir().unwrap();
-    std::fs::create_dir(home.path().join(".codex")).unwrap();
-    std::fs::create_dir(home.path().join(".hermes")).unwrap();
+    std::fs::create_dir(home.path().join(".qoder")).unwrap();
+    std::fs::write(home.path().join(".qoder/settings.json"), "{}").unwrap();
 
-    assert!(exists(home.path(), cwd.path(), "codex"));
-    assert!(exists(home.path(), cwd.path(), "hermes"));
-    // Nothing in this HOME hints at Oh My Pi (no ~/.omp, none installed).
-    assert!(!exists(home.path(), cwd.path(), "omp") || which_omp());
+    assert!(!exists(home.path(), cwd.path(), "qoder"));
 }
 
-/// `omp` on a shared bin dir (`/usr/local/bin`, Homebrew) is searched whatever HOME is.
-fn which_omp() -> bool {
-    ["/opt/homebrew/bin/omp", "/usr/local/bin/omp"]
-        .iter()
-        .any(|p| std::path::Path::new(p).is_file())
-}
-
+/// A GUI-launched app's PATH has none of the directories installers use.
+#[cfg(unix)]
 #[test]
-fn antigravity_desktop_store_counts_as_present_without_agy_or_hooks() {
+fn a_cli_in_a_user_bin_dir_off_path_counts_as_present() {
+    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
-    assert!(
-        !exists(home.path(), cwd.path(), "antigravity")
-            || std::path::Path::new("/Applications/Antigravity.app").is_dir()
-    );
+    for (dir, name) in [
+        (".opencode/bin", "opencode"),
+        (".nvm/versions/node/v22.0.0/bin", "gemini"),
+        // An editor's shell command, declared by `presence.binaries`.
+        (".local/bin", "cursor"),
+    ] {
+        let dir = home.path().join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
-    std::fs::create_dir_all(home.path().join(".gemini/antigravity")).unwrap();
-    assert!(exists(home.path(), cwd.path(), "antigravity"));
+    assert!(exists(home.path(), cwd.path(), "opencode"));
+    assert!(exists(home.path(), cwd.path(), "gemini-cli"));
+    assert!(exists(home.path(), cwd.path(), "cursor"));
 }

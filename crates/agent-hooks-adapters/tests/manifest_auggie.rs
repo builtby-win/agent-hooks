@@ -57,7 +57,6 @@ fn auggie_manifest_is_unverified_docs_only_with_agent_cli() {
     );
 
     let presence = manifest.presence.as_ref().expect("presence");
-    assert_eq!(presence.paths, vec!["~/.augment"]);
     assert_eq!(presence.binaries, vec!["auggie"]);
 
     let cli = v1.agent_cli.as_ref().expect("agent_cli");

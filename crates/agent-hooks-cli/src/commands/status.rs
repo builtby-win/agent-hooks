@@ -1,5 +1,5 @@
 use crate::cli::StatusArgs;
-use crate::paths::{expand_env_vars, expand_op_path, expand_tilde};
+use crate::paths::{binary_in_dir, expand_env_vars, expand_op_path, expand_tilde};
 use agent_hooks_adapters::manifest::{AdapterManifest, AssetSpec, InstallOp, StatusLineSpec};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -106,6 +106,8 @@ pub fn run(args: StatusArgs) -> anyhow::Result<()> {
             } else {
                 format!("detected, no hooks — {}", h.config_path)
             }
+        } else if h.installed {
+            format!("not detected, hooks left in {}", h.config_path)
         } else {
             format!("not detected — {}", h.config_path)
         };
@@ -328,7 +330,6 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                 InstallOp::RunCommand { .. } => {}
             }
         }
-        let mut exists = false;
         let mut installed = false;
         let mut hook_count = 0usize;
         let mut found_path: Option<PathBuf> = None;
@@ -337,7 +338,6 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
 
         for p in &file_paths {
             if p.exists() {
-                exists = true;
                 found_path.get_or_insert_with(|| p.clone());
                 existing_files.push(p.clone());
                 let (inst, count) = count_hooks_in_file(p, &m.id, &m.aliases);
@@ -349,7 +349,6 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
         }
         for d in &stage_dirs {
             if d.is_dir() {
-                exists = true;
                 found_path.get_or_insert_with(|| d.clone());
                 let count = count_staged_assets(d);
                 staged_sockets.extend(staged_asset_sockets(d));
@@ -358,20 +357,6 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
                     hook_count += count;
                 }
             }
-        }
-
-        // Plugin harnesses install into paths we create, so those prove nothing
-        // about the agent itself; its own dirs and executable do.
-        if let Some(presence) = &m.presence {
-            exists = exists
-                || presence
-                    .paths
-                    .iter()
-                    .any(|raw| expand_op_path(raw).is_dir())
-                || presence
-                    .binaries
-                    .iter()
-                    .any(|name| binary_on_user_path(name));
         }
 
         let display_path = found_path
@@ -396,7 +381,7 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
             display_name: m.display_name.clone(),
             unverified: m.unverified,
             config_path: display_path,
-            exists,
+            exists: super::install::is_detected(m),
             installed,
             hook_count,
             embedded_sockets: {
@@ -438,31 +423,6 @@ fn check_installed_hooks(checked_socket: &Path) -> Vec<HarnessStatus> {
         });
     }
     out
-}
-
-/// Whether `name` is an executable on PATH or in the dirs user-installed CLIs
-/// live in, which a GUI-launched process's PATH usually lacks.
-fn binary_on_user_path(name: &str) -> bool {
-    crate::paths::user_cli_dirs()
-        .iter()
-        .any(|dir| binary_in_dir(dir, name).is_some())
-}
-
-fn binary_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
-    let cand = dir.join(name);
-    if is_executable_file(&cand) {
-        return Some(cand);
-    }
-    #[cfg(windows)]
-    {
-        for ext in [".exe", ".cmd", ".bat", ".ps1"] {
-            let with_ext = dir.join(format!("{name}{ext}"));
-            if with_ext.is_file() {
-                return Some(with_ext);
-            }
-        }
-    }
-    None
 }
 
 /// Count staged asset files that look managed (marker or agent-hooks
@@ -926,21 +886,6 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.is_file()
-            && std::fs::metadata(path)
-                .map(|m| m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 /// Compare an embedded binary string against the running exe: equal after

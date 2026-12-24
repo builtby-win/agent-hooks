@@ -2,7 +2,7 @@
   "id": "fx",
   "display_name": "fx",
   "aliases": ["fx-cli", "vercel-fx"],
-  "presence": {"paths": ["~/.fx"], "binaries": ["fx"]},
+  "presence": {"binaries": ["fx"]},
   "default_version": "v1",
   "detect": {
     "harness_hint": ["fx"],

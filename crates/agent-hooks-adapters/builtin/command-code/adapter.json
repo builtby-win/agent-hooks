@@ -13,7 +13,6 @@
     "event_names": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"]
   },
   "presence": {
-    "paths": ["~/.commandcode"],
     "binaries": ["cmd"]
   },
   "versions": {

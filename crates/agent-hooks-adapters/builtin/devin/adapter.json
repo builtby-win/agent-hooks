@@ -24,7 +24,6 @@
     ]
   },
   "presence": {
-    "paths": ["~/.config/devin", "~/.devin"],
     "binaries": ["devin"]
   },
   "versions": {

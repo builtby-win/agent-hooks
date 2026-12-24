@@ -138,8 +138,8 @@ fn map_line(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let Some(ts) = str_field(row, "timestamp")
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+    let Some(ts) =
+        str_field(row, "timestamp").and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
     else {
         return false;
     };
@@ -183,7 +183,8 @@ fn map_line(
             }
         }
         "tool.execution_start" => {
-            let (Some(id), Some(name)) = (str_field(data, "toolCallId"), str_field(data, "toolName"))
+            let (Some(id), Some(name)) =
+                (str_field(data, "toolCallId"), str_field(data, "toolName"))
             else {
                 return false;
             };

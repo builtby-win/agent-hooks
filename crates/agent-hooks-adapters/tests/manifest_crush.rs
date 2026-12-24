@@ -106,11 +106,7 @@ fn crush_manifest_parses_all_documented_events() {
     );
     assert_eq!(session_start.status, NormalizedStatus::Idle);
 
-    let turn_start = parse(
-        &adapter,
-        "TurnStart",
-        &format!("{}}}", common("TurnStart")),
-    );
+    let turn_start = parse(&adapter, "TurnStart", &format!("{}}}", common("TurnStart")));
     assert!(matches!(
         turn_start.lifecycle,
         AgentLifecycle::TurnStart { .. }
@@ -224,10 +220,7 @@ fn crush_manifest_parses_all_documented_events() {
         AgentLifecycle::TurnEnd {
             assistant_message, ..
         } => {
-            assert_eq!(
-                assistant_message.as_deref(),
-                Some("Here's what I found...")
-            );
+            assert_eq!(assistant_message.as_deref(), Some("Here's what I found..."));
         }
         ref other => panic!("expected TurnEnd, got {other:?}"),
     }
@@ -250,13 +243,12 @@ fn crush_manifest_parses_all_documented_events() {
         }
         ref other => panic!("expected StopFailure, got {other:?}"),
     }
-    assert_eq!(stop_failure.flavor_text.as_deref(), Some("Rate limit reached"));
-
-    let interrupt = parse(
-        &adapter,
-        "Interrupt",
-        &format!("{}}}", common("Interrupt")),
+    assert_eq!(
+        stop_failure.flavor_text.as_deref(),
+        Some("Rate limit reached")
     );
+
+    let interrupt = parse(&adapter, "Interrupt", &format!("{}}}", common("Interrupt")));
     assert!(matches!(interrupt.lifecycle, AgentLifecycle::Interrupt));
 
     let pre_compact = parse(
@@ -296,7 +288,11 @@ fn crush_manifest_parses_all_documented_events() {
     assert_eq!(session_end.status, NormalizedStatus::Closed);
 }
 
-fn parse(adapter: &DeclarativeAdapter, event: &str, payload: &str) -> agent_hooks_protocol::AgentEvent {
+fn parse(
+    adapter: &DeclarativeAdapter,
+    event: &str,
+    payload: &str,
+) -> agent_hooks_protocol::AgentEvent {
     adapter
         .parse_event(&make_input(event, payload))
         .unwrap_or_else(|e| panic!("parse {event}: {e}"))
@@ -392,11 +388,7 @@ fn crush_manifest_observe_and_inject_dialect() {
         serde_json::json!({"context": "remember to run gofumpt"})
     );
 
-    parse(
-        &adapter,
-        "TurnStart",
-        &format!("{}}}", common("TurnStart")),
-    );
+    parse(&adapter, "TurnStart", &format!("{}}}", common("TurnStart")));
     assert_eq!(
         adapter.format_response(
             &PromptDecision::defer().with_additional_context("workspace: /home/user/project")

@@ -747,12 +747,19 @@ fn manifest_antigravity_ask_question_rides_deny_block_reason_and_defers_to_allow
             }
         }"#,
     );
-    let event = adapter.parse_event(&input).expect("parse PreToolUse(ask_question)");
+    let event = adapter
+        .parse_event(&input)
+        .expect("parse PreToolUse(ask_question)");
     assert_eq!(event.status, NormalizedStatus::WaitingForInput);
-    let request = event.prompt_request().expect("ask_question lifts as PromptRequest");
+    let request = event
+        .prompt_request()
+        .expect("ask_question lifts as PromptRequest");
     assert_eq!(request.kind, PromptKind::Question);
     assert_eq!(request.questions.len(), 2);
-    assert!(request.questions[0].multiple, "is_multi_select=true must lift");
+    assert!(
+        request.questions[0].multiple,
+        "is_multi_select=true must lift"
+    );
     assert!(!request.questions[1].multiple);
     assert_eq!(request.questions[0].options.len(), 3);
 
@@ -884,4 +891,41 @@ fn antigravity_parity_scenario_statuses() {
         assert_eq!(event.status, status, "{event_name} {extra}");
         assert_eq!(event.session_id, "parity-antigravity-0001");
     }
+}
+
+/// `agy` hooks name no parent: only the transcript of a spawned conversation
+/// says who spawned it.
+#[test]
+fn subagent_parent_comes_from_the_opening_transcript_row() {
+    let adapter = load_adapter();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parent_of = |name: &str, opening: &str| {
+        let transcript = dir.path().join(name);
+        std::fs::write(&transcript, format!("{opening}\n")).expect("write transcript");
+        let payload = serde_json::json!({
+            "conversationId": "child-1",
+            "transcriptPath": transcript,
+        });
+        adapter
+            .parse_event(&make_input("PostToolUse", &payload.to_string()))
+            .expect("parse")
+            .parent_session_id
+    };
+
+    assert_eq!(
+        parent_of(
+            "spawned.jsonl",
+            r#"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:00Z sender=parent-1 priority=MESSAGE_PRIORITY_HIGH content=Review"}"#,
+        )
+        .as_deref(),
+        Some("parent-1")
+    );
+    // A user quoting a message is not a spawned conversation.
+    assert_eq!(
+        parent_of(
+            "user.jsonl",
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"why is sender=parent-1 here"}"#,
+        ),
+        None
+    );
 }

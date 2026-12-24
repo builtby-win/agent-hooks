@@ -3,7 +3,9 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_hooks_protocol::{stable_hash, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus};
+use agent_hooks_protocol::{
+    stable_hash, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus,
+};
 use rusqlite::types::Null;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, ToSql, Transaction, TransactionBehavior,
@@ -70,7 +72,9 @@ const HEAD_BYTES: u64 = 4096;
 
 fn head_hash(path: &Path, len: u64) -> std::io::Result<String> {
     let mut buf = Vec::new();
-    File::open(path)?.take(len.min(HEAD_BYTES)).read_to_end(&mut buf)?;
+    File::open(path)?
+        .take(len.min(HEAD_BYTES))
+        .read_to_end(&mut buf)?;
     Ok(format!("{:016x}", stable_hash(&buf)))
 }
 
@@ -105,8 +109,8 @@ impl BackfillFile {
         if md.len() == self.size && mtime_ms(&md) == self.mtime_ms {
             return Ok(None);
         }
-        let intact = md.len() >= self.byte_offset
-            && head_hash(path, self.byte_offset)? == self.head_hash;
+        let intact =
+            md.len() >= self.byte_offset && head_hash(path, self.byte_offset)? == self.head_hash;
         Ok(Some(if intact { self.byte_offset } else { 0 }))
     }
 }

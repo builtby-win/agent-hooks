@@ -837,14 +837,18 @@ mod tests {
         };
 
         // The harness answered its own dialog: the waiter gives up.
-        let rx = mediator.register_with_info("gone".to_string(), meta()).await;
+        let rx = mediator
+            .register_with_info("gone".to_string(), meta())
+            .await;
         drop(rx);
         mediator.remove_prompt("gone").await;
         mediator.remove_prompt("gone").await;
         assert_eq!(resolved.try_recv().unwrap(), "gone");
 
         // A decider answered it; the waiter's cleanup afterwards adds nothing.
-        let rx = mediator.register_with_info("answered".to_string(), meta()).await;
+        let rx = mediator
+            .register_with_info("answered".to_string(), meta())
+            .await;
         mediator
             .respond("answered", PromptDecision::defer())
             .await

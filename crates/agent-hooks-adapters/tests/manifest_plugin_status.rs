@@ -433,7 +433,10 @@ fn amp_payload_cwd_wins_over_shim_cwd() {
         "agent.end",
         r#"{"thread":{"id":"T-9"},"cwd":"/Users/dev/project"}"#,
     );
-    assert_eq!(ev.context.cwd.as_deref(), Some(std::path::Path::new("/Users/dev/project")));
+    assert_eq!(
+        ev.context.cwd.as_deref(),
+        Some(std::path::Path::new("/Users/dev/project"))
+    );
 }
 
 // Amp has no hooks.json; legacy installed a plugin into ~/.config/amp/plugins.

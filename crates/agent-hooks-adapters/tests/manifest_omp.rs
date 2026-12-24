@@ -102,7 +102,9 @@ fn omp_permission_request_surfaces_tool_input_and_resolution_clears_waiting() {
         "ToolApprovalResolved",
         r#"{"session_id": "ses_omp_1", "toolName": "edit", "toolCallId": "call-1", "approved": true}"#,
     );
-    let event = adapter.parse_event(&input).expect("parse approval resolved");
+    let event = adapter
+        .parse_event(&input)
+        .expect("parse approval resolved");
     assert!(
         matches!(event.lifecycle, AgentLifecycle::ToolUseStart),
         "resolution must leave WaitingForInput"

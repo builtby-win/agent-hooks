@@ -34,7 +34,10 @@ fn make_input(event_hint: &str, payload: &str) -> RawHookInput {
 fn load_adapter() -> DeclarativeAdapter {
     let manifest = AdapterManifest::parse(BUILTIN).expect("builtin devin adapter parses");
     assert_eq!(manifest.id, "devin");
-    assert!(manifest.unverified, "devin is docs-only until live-verified");
+    assert!(
+        manifest.unverified,
+        "devin is docs-only until live-verified"
+    );
     assert!(
         manifest.versions["v1"].verified_against.is_none(),
         "docs-only adapter must not claim verified_against"
@@ -231,7 +234,10 @@ fn devin_parses_all_documented_lifecycle_events() {
         }
         ref other => panic!("expected PostCompact, got {other:?}"),
     }
-    assert_eq!(post_compact.flavor_text.as_deref(), Some("Compacted summary"));
+    assert_eq!(
+        post_compact.flavor_text.as_deref(),
+        Some("Compacted summary")
+    );
 
     // SessionEnd carries the end reason.
     let end = adapter

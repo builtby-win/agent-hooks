@@ -59,7 +59,10 @@ fn openhands_manifest_parses_documented_events() {
         ))
         .expect("parse SessionStart");
     assert_eq!(start.session_id, "oh-1");
-    assert!(matches!(start.lifecycle, AgentLifecycle::SessionStart { .. }));
+    assert!(matches!(
+        start.lifecycle,
+        AgentLifecycle::SessionStart { .. }
+    ));
     assert_eq!(start.status, NormalizedStatus::Idle);
 
     let prompt = adapter
@@ -300,9 +303,8 @@ fn openhands_manifest_context_injection() {
             r#"{"event_type": "SessionStart", "session_id": "oh-1", "working_dir": "/workspace"}"#,
         ))
         .expect("parse SessionStart");
-    let start = adapter.format_response(
-        &PromptDecision::allow().with_additional_context("Working tree is clean"),
-    );
+    let start = adapter
+        .format_response(&PromptDecision::allow().with_additional_context("Working tree is clean"));
     assert_eq!(
         start,
         serde_json::json!({"additionalContext": "Working tree is clean"})

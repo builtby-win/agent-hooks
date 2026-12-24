@@ -225,14 +225,44 @@ fn simple_answers_reject_invalid_ids_cardinality_and_custom_input() {
         }}
     }));
     for flags in [
-        vec!["--select", "unknown", "A", "--custom-input", "notes", "valid"],
         vec![
-            "--select", "choice", "A", "--select", "choice", "B", "--custom-input", "notes", "valid",
+            "--select",
+            "unknown",
+            "A",
+            "--custom-input",
+            "notes",
+            "valid",
         ],
-        vec!["--custom-input", "choice", "forbidden", "--custom-input", "notes", "valid"],
+        vec![
+            "--select",
+            "choice",
+            "A",
+            "--select",
+            "choice",
+            "B",
+            "--custom-input",
+            "notes",
+            "valid",
+        ],
+        vec![
+            "--custom-input",
+            "choice",
+            "forbidden",
+            "--custom-input",
+            "notes",
+            "valid",
+        ],
         vec!["--select", "choice", "A"],
         vec![
-            "--select", "choice", "A", "--custom-input", "notes", "first", "--custom-input", "notes", "second",
+            "--select",
+            "choice",
+            "A",
+            "--custom-input",
+            "notes",
+            "first",
+            "--custom-input",
+            "notes",
+            "second",
         ],
         vec!["--select", "choice", "A", "--custom-input", "notes", ""],
     ] {

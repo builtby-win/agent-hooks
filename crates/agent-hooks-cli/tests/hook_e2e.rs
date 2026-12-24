@@ -172,8 +172,14 @@ fn user_root_and_nested_hooks_for_one_event_all_run() {
             marks.path().join(name).display()
         )
     };
-    write(&home.path().join(".agent-hooks/hooks.json"), &hook_cfg("user"));
-    write(&repo.path().join(".agent-hooks/hooks.json"), &hook_cfg("root"));
+    write(
+        &home.path().join(".agent-hooks/hooks.json"),
+        &hook_cfg("user"),
+    );
+    write(
+        &repo.path().join(".agent-hooks/hooks.json"),
+        &hook_cfg("root"),
+    );
     write(&pkg.join(".agent-hooks/hooks.json"), &hook_cfg("pkg"));
     let dead = home.path().join("no-daemon.sock");
 
@@ -246,7 +252,10 @@ fn amp_tool_call_obeys_pre_tool_command_policy() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let verdict: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(verdict, serde_json::json!({"decision":"deny","reason":"blocked command"}));
+    assert_eq!(
+        verdict,
+        serde_json::json!({"decision":"deny","reason":"blocked command"})
+    );
 }
 
 /// Config whose one PreToolUse entry runs `command` (unix shell).

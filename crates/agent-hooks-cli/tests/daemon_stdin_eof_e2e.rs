@@ -45,7 +45,10 @@ fn closing_stdin_stops_the_daemon_after_many_connections() {
         // Stay under the listen backlog; this is about the accept loop, not a flood.
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(UnixStream::connect(&socket).is_ok(), "daemon stopped serving");
+    assert!(
+        UnixStream::connect(&socket).is_ok(),
+        "daemon stopped serving"
+    );
 
     drop(daemon.stdin.take());
     wait_exit(&mut daemon);

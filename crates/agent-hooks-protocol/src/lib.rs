@@ -50,9 +50,9 @@ pub use response::NormalizedResponse;
 pub use rpc::{
     default_socket_path, dev_socket_path, is_valid_env_name, normalize_env_names, Decide,
     DecideScope, EnvRequestedResponse, JsonRpcError, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, PromptHold, PromptRespondParams, PromptResolvedParams, SubscriptionFilter, DEFAULT_UNIX_SOCKET_PATH,
-    DEFAULT_WINDOWS_PIPE_PATH, DEV_UNIX_SOCKET_PREFIX, ENV_AGENT_HOOKS_SOCKET,
-    ENV_REQUESTED_METHOD, PROMPT_RESOLVED_METHOD,
+    JsonRpcResponse, PromptHold, PromptResolvedParams, PromptRespondParams, SubscriptionFilter,
+    DEFAULT_UNIX_SOCKET_PATH, DEFAULT_WINDOWS_PIPE_PATH, DEV_UNIX_SOCKET_PREFIX,
+    ENV_AGENT_HOOKS_SOCKET, ENV_REQUESTED_METHOD, PROMPT_RESOLVED_METHOD,
 };
 
 #[cfg(test)]

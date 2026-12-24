@@ -6,7 +6,7 @@
 //! `prompt.respond` with `answers[]`; deny sends `custom_input` reason.
 
 use std::collections::HashSet;
-use std::io::{Stdout, Write, stdout};
+use std::io::{stdout, Stdout, Write};
 use std::time::{Duration, Instant};
 
 use agent_hooks_client::AgentHooksClient;
@@ -300,7 +300,11 @@ fn draw_detail(
         for (oi, o) in q.options.iter().enumerate() {
             let picked = q.picked.contains(&oi);
             let boxmark = if q.multiple {
-                if picked { "[x]" } else { "[ ]" }
+                if picked {
+                    "[x]"
+                } else {
+                    "[ ]"
+                }
             } else if picked {
                 "(•)"
             } else {

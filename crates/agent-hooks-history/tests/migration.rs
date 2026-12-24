@@ -7,7 +7,9 @@ use agent_hooks_history::{
     init_store, HistoryError, HistoryReader, HistoryWriter, MessagesQuery, RecordOutcome,
     SessionsQuery, DB_FILE, SCHEMA_VERSION,
 };
-use agent_hooks_protocol::{Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus, LOCAL_ORIGIN};
+use agent_hooks_protocol::{
+    Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus, LOCAL_ORIGIN,
+};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -355,10 +357,7 @@ fn migration_carries_version_counter_and_index_id_and_leaves_no_v1_tables() {
         other => panic!("unexpected table name {other:?}"),
     })
     .collect();
-    assert_eq!(
-        tables,
-        ["deliveries", "entries", "index_meta", "sessions"]
-    );
+    assert_eq!(tables, ["deliveries", "entries", "index_meta", "sessions"]);
 
     // Fresh counter starts at zero; migrated counter and id carry over.
     let fresh_meta = rows(
@@ -831,10 +830,17 @@ fn backfill_tables_are_lazy_and_never_bump_user_version() {
 
     let writer = HistoryWriter::open(&dir).unwrap();
     assert_eq!(writer.backfill_cursor("local", "opencode").unwrap(), None);
-    writer.save_backfill_cursor("local", "opencode", "c1", 5).unwrap();
-    writer.save_backfill_cursor("local", "opencode", "c2", 6).unwrap();
+    writer
+        .save_backfill_cursor("local", "opencode", "c1", 5)
+        .unwrap();
+    writer
+        .save_backfill_cursor("local", "opencode", "c2", 6)
+        .unwrap();
     assert_eq!(
-        writer.backfill_cursor("local", "opencode").unwrap().as_deref(),
+        writer
+            .backfill_cursor("local", "opencode")
+            .unwrap()
+            .as_deref(),
         Some("c2")
     );
     assert_eq!(writer.backfill_cursor("local", "other").unwrap(), None);

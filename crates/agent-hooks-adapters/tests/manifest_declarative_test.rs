@@ -213,7 +213,10 @@ fn all_builtin_manifests_conform_to_json_schema() {
         );
         checked += 1;
     }
-    assert!(checked >= 21, "expected at least 21 builtin manifests, checked {checked}");
+    assert!(
+        checked >= 21,
+        "expected at least 21 builtin manifests, checked {checked}"
+    );
 }
 
 fn resolve_ref<'a>(

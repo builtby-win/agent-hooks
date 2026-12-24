@@ -80,7 +80,11 @@ impl TranscriptImporter for KiroImporter {
             workspace: sidecar.get("cwd").and_then(Value::as_str),
             title: sidecar.get("title").and_then(Value::as_str),
             // A resumed import starts mid-log, past the prompt that set the clock.
-            timestamp_ms: sidecar_ms(if from_offset == 0 { "created_at" } else { "updated_at" }),
+            timestamp_ms: sidecar_ms(if from_offset == 0 {
+                "created_at"
+            } else {
+                "updated_at"
+            }),
             tool_names: HashMap::new(),
         };
 
@@ -139,8 +143,10 @@ impl Session<'_> {
         };
         let data = row.get("data");
         let (Some(message_id), Some(parts)) = (
-            data.and_then(|d| d.get("message_id")).and_then(Value::as_str),
-            data.and_then(|d| d.get("content")).and_then(Value::as_array),
+            data.and_then(|d| d.get("message_id"))
+                .and_then(Value::as_str),
+            data.and_then(|d| d.get("content"))
+                .and_then(Value::as_array),
         ) else {
             return false;
         };
@@ -204,7 +210,8 @@ impl Session<'_> {
                 }
                 Some("toolUse") => {
                     let (Some(id), Some(name)) = (
-                        data.and_then(|d| d.get("toolUseId")).and_then(Value::as_str),
+                        data.and_then(|d| d.get("toolUseId"))
+                            .and_then(Value::as_str),
                         data.and_then(|d| d.get("name")).and_then(Value::as_str),
                     ) else {
                         ok = false;
@@ -224,7 +231,9 @@ impl Session<'_> {
                     ));
                 }
                 Some("toolResult") => {
-                    let Some(id) = data.and_then(|d| d.get("toolUseId")).and_then(Value::as_str)
+                    let Some(id) = data
+                        .and_then(|d| d.get("toolUseId"))
+                        .and_then(Value::as_str)
                     else {
                         ok = false;
                         continue;

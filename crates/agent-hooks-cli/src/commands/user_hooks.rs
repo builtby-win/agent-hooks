@@ -1160,7 +1160,10 @@ mod tests {
             &mut EnvCapturePolicy::default(),
         );
         assert!(warnings.is_empty(), "{warnings:?}");
-        let pre: Vec<&str> = merged["PreToolUse"].iter().map(|e| e.command.as_str()).collect();
+        let pre: Vec<&str> = merged["PreToolUse"]
+            .iter()
+            .map(|e| e.command.as_str())
+            .collect();
         assert_eq!(pre, ["user-cmd", "project-cmd"]);
         assert_eq!(merged["Stop"][0].command, "user-stop");
         std::fs::remove_dir_all(&dir).ok();
@@ -1187,11 +1190,8 @@ mod tests {
             "pkg.json",
             r#"{"version":1,"hooks":{"Stop":[{"command":"pkg-stop"}]}}"#,
         );
-        let (merged, warnings) = load_merged_from(
-            Some(&user),
-            &[root, pkg],
-            &mut EnvCapturePolicy::default(),
-        );
+        let (merged, warnings) =
+            load_merged_from(Some(&user), &[root, pkg], &mut EnvCapturePolicy::default());
         assert!(warnings.is_empty(), "{warnings:?}");
         let stops: Vec<&str> = merged["Stop"].iter().map(|e| e.command.as_str()).collect();
         assert_eq!(stops, ["user-stop", "shared", "root-stop", "pkg-stop"]);
@@ -1206,7 +1206,8 @@ mod tests {
         std::fs::write(&user, r#"{"version":1,"passthrough_env":["USER_ALWAYS"],"allowed_passthrough_env":["USER_REQUESTED"]}"#).unwrap();
         std::fs::write(&project, r#"{"version":1,"passthrough_env":["PROJECT_SECRET"],"allowed_passthrough_env":["PROJECT_REQUESTED"]}"#).unwrap();
         let mut policy = EnvCapturePolicy::default();
-        let (_, warnings) = load_merged_from(Some(&user), std::slice::from_ref(&project), &mut policy);
+        let (_, warnings) =
+            load_merged_from(Some(&user), std::slice::from_ref(&project), &mut policy);
         assert_eq!(policy.always, ["USER_ALWAYS"]);
         assert!(
             warnings

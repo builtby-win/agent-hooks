@@ -133,7 +133,11 @@ fn pending_hooks(
                     }
                 };
                 if let Some(reason) = reason {
-                    out.push(PendingHook { key, event: event.clone(), reason });
+                    out.push(PendingHook {
+                        key,
+                        event: event.clone(),
+                        reason,
+                    });
                 }
             }
         }
@@ -152,7 +156,10 @@ fn trust_hash(event: &str, group: &serde_json::Value, hook: &serde_json::Value) 
     identity.insert("event_name".into(), event.into());
     identity.insert("hooks".into(), serde_json::Value::Array(vec![handler]));
     // Codex strips matchers from these events before recording trust.
-    if let Some(matcher) = group.get("matcher").filter(|_| !matches!(event, "stop" | "user_prompt_submit")) {
+    if let Some(matcher) = group
+        .get("matcher")
+        .filter(|_| !matches!(event, "stop" | "user_prompt_submit"))
+    {
         identity.insert("matcher".into(), matcher.clone());
     }
     let mut canonical = String::new();
@@ -219,9 +226,12 @@ mod tests {
         if mutate {
             hash.push('0');
         }
-        format!("[hooks.state.\"{}:interrupt:0:0\"]\ntrusted_hash = \"{hash}\"\n", path.display())
-            .parse()
-            .unwrap()
+        format!(
+            "[hooks.state.\"{}:interrupt:0:0\"]\ntrusted_hash = \"{hash}\"\n",
+            path.display()
+        )
+        .parse()
+        .unwrap()
     }
 
     #[test]
@@ -244,9 +254,15 @@ mod tests {
         let group = serde_json::json!({"matcher": "*"});
         let bare = serde_json::json!({});
         for event in ["stop", "user_prompt_submit"] {
-            assert_eq!(trust_hash(event, &group, &hook), trust_hash(event, &bare, &hook));
+            assert_eq!(
+                trust_hash(event, &group, &hook),
+                trust_hash(event, &bare, &hook)
+            );
         }
-        assert_ne!(trust_hash("pre_tool_use", &group, &hook), trust_hash("pre_tool_use", &bare, &hook));
+        assert_ne!(
+            trust_hash("pre_tool_use", &group, &hook),
+            trust_hash("pre_tool_use", &bare, &hook)
+        );
     }
 
     #[test]
@@ -258,11 +274,16 @@ mod tests {
         let trusted = config_for(&hooks, path, false);
         let r = pending_hooks(&hooks, path, Some(&trusted), ours);
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].event.as_str(), r[0].reason), ("stop", PendingReason::Missing));
+        assert_eq!(
+            (r[0].event.as_str(), r[0].reason),
+            ("stop", PendingReason::Missing)
+        );
 
         let stale = config_for(&hooks, path, true);
         let r = pending_hooks(&hooks, path, Some(&stale), ours);
-        assert!(r.iter().any(|h| h.event == "interrupt" && h.reason == PendingReason::Changed));
+        assert!(r
+            .iter()
+            .any(|h| h.event == "interrupt" && h.reason == PendingReason::Changed));
 
         // Foreign hooks are not ours to report.
         let r = pending_hooks(&hooks, path, None, |c| c.contains("agent-hooks"));

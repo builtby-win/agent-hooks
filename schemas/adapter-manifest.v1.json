@@ -246,7 +246,7 @@
     },
     "TranscriptExtract": {
       "type": "string",
-      "enum": ["first_prompt", "latest_prompt", "latest_assistant", "first_timestamp"]
+      "enum": ["first_prompt", "latest_prompt", "latest_assistant", "first_timestamp", "parent_session"]
     },
     "ResponseSpec": {
       "type": "object",

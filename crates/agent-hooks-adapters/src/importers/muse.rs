@@ -162,7 +162,10 @@ impl Session {
         };
         let payload = &record["payload"];
         if payload_type == "runtime.session.metadata" {
-            if let Some(root) = payload.pointer("/record/workspace_root").and_then(Value::as_str) {
+            if let Some(root) = payload
+                .pointer("/record/workspace_root")
+                .and_then(Value::as_str)
+            {
                 self.workspace = Some(root.to_string());
             }
             return true;
@@ -283,7 +286,8 @@ impl Session {
                         .and_then(Value::as_str)
                         .filter(|a| !a.trim().is_empty())
                         .map(|a| {
-                            serde_json::from_str::<Value>(a).map_or_else(|_| a.to_string(), |v| v.to_string())
+                            serde_json::from_str::<Value>(a)
+                                .map_or_else(|_| a.to_string(), |v| v.to_string())
                         });
                     sink(capture(
                         tool_delivery_id(id, "running"),

@@ -36,7 +36,11 @@ fn row(ts: &str, kind: &str, payload: Value) -> String {
 }
 
 fn message(ts: &str, id: &str, role: &str, text: &str) -> String {
-    let part = if role == "user" { "input_text" } else { "output_text" };
+    let part = if role == "user" {
+        "input_text"
+    } else {
+        "output_text"
+    };
     row(
         ts,
         "response_item",
@@ -60,9 +64,18 @@ fn backfill_imports_codex_rollouts_incrementally_and_idempotently() {
             "session_meta",
             json!({"id": "sess-1", "cwd": "/work/proj"}),
         ),
-        message("2026-01-01T00:00:01.000Z", "m0", "user", "# AGENTS.md instructions\nrules"),
+        message(
+            "2026-01-01T00:00:01.000Z",
+            "m0",
+            "user",
+            "# AGENTS.md instructions\nrules",
+        ),
         message("2026-01-01T00:00:01.100Z", "m1", "user", "fix the bug"),
-        row("2026-01-01T00:00:02.000Z", "turn_context", json!({"turn_id": "t1", "cwd": "/work/proj"})),
+        row(
+            "2026-01-01T00:00:02.000Z",
+            "turn_context",
+            json!({"turn_id": "t1", "cwd": "/work/proj"}),
+        ),
         row(
             "2026-01-01T00:00:02.500Z",
             "response_item",
@@ -92,7 +105,11 @@ fn backfill_imports_codex_rollouts_incrementally_and_idempotently() {
             json!({"type": "custom_tool_call_output", "call_id": "call_b",
                    "output": [{"type": "input_text", "text": "ok"}, {"type": "input_text", "text": "done"}]}),
         ),
-        row("2026-01-01T00:00:05.200Z", "event_msg", json!({"type": "token_count"})),
+        row(
+            "2026-01-01T00:00:05.200Z",
+            "event_msg",
+            json!({"type": "token_count"}),
+        ),
         "not json".to_string(),
     ];
     let write = |lines: &[String]| std::fs::write(&rollout, lines.join("\n") + "\n").unwrap();
@@ -101,7 +118,11 @@ fn backfill_imports_codex_rollouts_incrementally_and_idempotently() {
     let first = backfill(home.path(), &dir, &[]);
     assert_eq!(first["status"], "imported");
     assert_eq!(
-        (first["files"].as_u64(), first["new"].as_u64(), first["skipped"].as_u64()),
+        (
+            first["files"].as_u64(),
+            first["new"].as_u64(),
+            first["skipped"].as_u64()
+        ),
         (Some(1), Some(6), Some(1)),
         "{first}"
     );
@@ -127,15 +148,26 @@ fn backfill_imports_codex_rollouts_incrementally_and_idempotently() {
     assert_eq!(sessions["items"].as_array().unwrap().len(), 1);
 
     let again = backfill(home.path(), &dir, &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
 
     let rescan = backfill(home.path(), &dir, &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(6)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(6))
+    );
     assert_eq!(messages(home.path(), &dir, "sess-1").len(), 4);
 
     // Append-only growth resumes at the offset; the session id still comes
     // from the first row.
-    lines.push(message("2026-01-01T00:00:06.000Z", "m3", "assistant", "done"));
+    lines.push(message(
+        "2026-01-01T00:00:06.000Z",
+        "m3",
+        "assistant",
+        "done",
+    ));
     write(&lines);
     let grown = backfill(home.path(), &dir, &[]);
     assert_eq!(

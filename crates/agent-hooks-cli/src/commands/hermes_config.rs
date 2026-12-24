@@ -314,10 +314,12 @@ fn edit_hermes_plugin_yaml(yaml: &str, enable: bool) -> Option<String> {
                             }
                             if enable && !already {
                                 items.push("agent-hooks".to_string());
-                                inline_rewrites.push((idx, rewrite_inline_key(raw_line, "enabled", &items)));
+                                inline_rewrites
+                                    .push((idx, rewrite_inline_key(raw_line, "enabled", &items)));
                             } else if !enable && already {
                                 items.retain(|x| x != "agent-hooks");
-                                inline_rewrites.push((idx, rewrite_inline_key(raw_line, "enabled", &items)));
+                                inline_rewrites
+                                    .push((idx, rewrite_inline_key(raw_line, "enabled", &items)));
                             }
                         }
                     }
@@ -330,7 +332,8 @@ fn edit_hermes_plugin_yaml(yaml: &str, enable: bool) -> Option<String> {
                             active_list = None;
                             if items.iter().any(|x| x == "agent-hooks") {
                                 items.retain(|x| x != "agent-hooks");
-                                inline_rewrites.push((idx, rewrite_inline_key(raw_line, "disabled", &items)));
+                                inline_rewrites
+                                    .push((idx, rewrite_inline_key(raw_line, "disabled", &items)));
                             }
                         }
                     }
@@ -556,7 +559,10 @@ hooks_auto_accept: false
         // Inline empty list -> [agent-hooks] -> [].
         let inline_empty = "plugins:\n  enabled: []\n  disabled: [agent-hooks]\n";
         let inline_on = edit_hermes_plugin_yaml(inline_empty, true).unwrap();
-        assert_eq!(inline_on, "plugins:\n  enabled: [agent-hooks]\n  disabled: []\n");
+        assert_eq!(
+            inline_on,
+            "plugins:\n  enabled: [agent-hooks]\n  disabled: []\n"
+        );
         let inline_off = edit_hermes_plugin_yaml(&inline_on, false).unwrap();
         assert_eq!(inline_off, "plugins:\n  enabled: []\n  disabled: []\n");
     }

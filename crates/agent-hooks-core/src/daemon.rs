@@ -79,7 +79,10 @@ impl LineReader {
                     }
                 };
                 if n as u64 > MAX_LINE_BYTES {
-                    warn!(limit = MAX_LINE_BYTES, "client line over limit, closing connection");
+                    warn!(
+                        limit = MAX_LINE_BYTES,
+                        "client line over limit, closing connection"
+                    );
                     return;
                 }
                 let Ok(line) = String::from_utf8(std::mem::take(&mut buf)) else {
@@ -1478,8 +1481,7 @@ async fn dispatch_rpc_line(
             // Parse filter from params if present. A filter this daemon cannot
             // parse is an error: silently subscribing unfiltered would leak
             // every session's events and drop `decide`.
-            let f: Option<SubscriptionFilter> = match req.params.as_ref().filter(|v| !v.is_null())
-            {
+            let f: Option<SubscriptionFilter> = match req.params.as_ref().filter(|v| !v.is_null()) {
                 None => None,
                 Some(v) => match serde_json::from_value(v.clone()) {
                     Ok(f) => Some(f),

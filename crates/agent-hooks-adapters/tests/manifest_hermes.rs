@@ -106,7 +106,10 @@ fn hermes_manifest_observe_events_and_registry_pickup() {
     let adapter = load_adapter();
 
     // SessionStart -> SessionStart (observe => {} regardless of decision)
-    let input = make_input("SessionStart", r#"{"session_id": "sess-3", "cwd": "/work/app"}"#);
+    let input = make_input(
+        "SessionStart",
+        r#"{"session_id": "sess-3", "cwd": "/work/app"}"#,
+    );
     let event = adapter.parse_event(&input).expect("parse SessionStart");
     assert!(matches!(
         event.lifecycle,

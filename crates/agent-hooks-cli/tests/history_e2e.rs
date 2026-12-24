@@ -886,7 +886,11 @@ fn backfill_imports_claude_transcripts_incrementally_and_idempotently() {
     let claude = harness_report(&first, "claude-code");
     assert_eq!(claude["status"], "imported");
     assert_eq!(
-        (claude["files"].as_u64(), claude["new"].as_u64(), claude["skipped"].as_u64()),
+        (
+            claude["files"].as_u64(),
+            claude["new"].as_u64(),
+            claude["skipped"].as_u64()
+        ),
         (Some(1), Some(7), Some(1)),
         "{first}"
     );
@@ -917,21 +921,36 @@ fn backfill_imports_claude_transcripts_incrementally_and_idempotently() {
     // Unchanged file: not re-read at all.
     let again = backfill(home.path(), &dir, &[]);
     let claude = harness_report(&again, "claude-code");
-    assert_eq!((claude["unchanged"].as_u64(), claude["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (claude["unchanged"].as_u64(), claude["new"].as_u64()),
+        (Some(1), Some(0))
+    );
 
     // Forced full re-read: every observation is a duplicate, nothing changes.
     let rescan = backfill(home.path(), &dir, &["--rescan"]);
     let claude = harness_report(&rescan, "claude-code");
-    assert_eq!((claude["new"].as_u64(), claude["duplicate"].as_u64()), (Some(0), Some(7)));
+    assert_eq!(
+        (claude["new"].as_u64(), claude["duplicate"].as_u64()),
+        (Some(0), Some(7))
+    );
     assert_eq!(messages(home.path(), &dir, "sess-1").len(), 5);
 
     // Append-only growth imports only the new line.
-    lines.push(claude_line("user", "u2", "2026-01-01T00:00:04Z", json!("thanks")));
+    lines.push(claude_line(
+        "user",
+        "u2",
+        "2026-01-01T00:00:04Z",
+        json!("thanks"),
+    ));
     write(&lines);
     let grown = backfill(home.path(), &dir, &[]);
     let claude = harness_report(&grown, "claude-code");
     assert_eq!(
-        (claude["new"].as_u64(), claude["duplicate"].as_u64(), claude["unchanged"].as_u64()),
+        (
+            claude["new"].as_u64(),
+            claude["duplicate"].as_u64(),
+            claude["unchanged"].as_u64()
+        ),
         (Some(1), Some(0), Some(0)),
         "{grown}"
     );
@@ -1012,7 +1031,11 @@ fn backfill_skips_live_sessions_and_fills_missing_ones() {
     let rescan = backfill(home.path(), &dir, &["--rescan"]);
     let claude = harness_report(&rescan, "claude-code");
     assert_eq!(
-        (claude["new"].as_u64(), claude["duplicate"].as_u64(), claude["live_sessions_skipped"].as_u64()),
+        (
+            claude["new"].as_u64(),
+            claude["duplicate"].as_u64(),
+            claude["live_sessions_skipped"].as_u64()
+        ),
         (Some(0), Some(1), Some(1)),
         "{rescan}"
     );
@@ -1025,7 +1048,14 @@ fn backfill_skips_live_sessions_and_fills_missing_ones() {
     let again = backfill(home.path(), &dir, &[]);
     let claude = harness_report(&again, "claude-code");
     // The live session's transcript is unchanged, so it is not revisited or recounted.
-    assert_eq!((claude["new"].as_u64(), claude["live_sessions_skipped"].as_u64()), (Some(1), Some(0)), "{again}");
+    assert_eq!(
+        (
+            claude["new"].as_u64(),
+            claude["live_sessions_skipped"].as_u64()
+        ),
+        (Some(1), Some(0)),
+        "{again}"
+    );
     assert_eq!(messages(home.path(), &dir, "new-1").len(), 2);
 }
 
@@ -1087,6 +1117,10 @@ fn backfill_tables_never_bump_the_schema_version() {
         .unwrap();
     let again = backfill(home.path(), &dir, &["--rescan"]);
     let claude = harness_report(&again, "claude-code");
-    assert_eq!((claude["new"].as_u64(), claude["duplicate"].as_u64()), (Some(0), Some(1)), "{again}");
+    assert_eq!(
+        (claude["new"].as_u64(), claude["duplicate"].as_u64()),
+        (Some(0), Some(1)),
+        "{again}"
+    );
     assert_eq!(version(), 2);
 }

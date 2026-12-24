@@ -337,12 +337,10 @@ mod tests {
         });
         s.exec_yolo_args = vec!["--skip-permissions-unsafe".into()];
 
-        assert!(
-            build_argv("x", &s, Mode::Start, "p", None, true)
-                .unwrap_err()
-                .to_string()
-                .contains("no YOLO launch arguments recorded for 'x start'")
-        );
+        assert!(build_argv("x", &s, Mode::Start, "p", None, true)
+            .unwrap_err()
+            .to_string()
+            .contains("no YOLO launch arguments recorded for 'x start'"));
         let argv = build_argv("x", &s, Mode::Exec, "p", None, true).unwrap();
         assert_eq!(argv, ["x", "exec", "--skip-permissions-unsafe", "p"]);
     }

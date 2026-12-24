@@ -221,8 +221,7 @@ fn command_code_posttooluse_observe_and_context_injection() {
             .history_identity
             .as_ref()
             .and_then(|id| id.native_tool_call_id.clone()),
-        pre.history_identity
-            .and_then(|id| id.native_tool_call_id)
+        pre.history_identity.and_then(|id| id.native_tool_call_id)
     );
 
     // A shell call's string `tool_response` is the output preview too.
@@ -276,8 +275,7 @@ fn command_code_stop_continue_dialect() {
     }
     assert_eq!(event.status, NormalizedStatus::Idle);
 
-    let keep_going =
-        adapter.format_response(&PromptDecision::deny(Some("keep going".to_string())));
+    let keep_going = adapter.format_response(&PromptDecision::deny(Some("keep going".to_string())));
     assert_eq!(
         keep_going,
         serde_json::json!({"decision": "block", "reason": "keep going"})
@@ -357,9 +355,6 @@ fn command_code_detection_and_registry_aliases() {
         let event = reg
             .parse_event(&make_input("PreToolUse", SHELL_PRE_LIVE))
             .expect("registry parse PreToolUse");
-        assert!(matches!(
-            event.lifecycle,
-            AgentLifecycle::PreToolUse { .. }
-        ));
+        assert!(matches!(event.lifecycle, AgentLifecycle::PreToolUse { .. }));
     }
 }

@@ -97,7 +97,10 @@ fn amp_tool_gate_allows_denies_and_asks() {
         r#"{"thread":{"id":"amp-session"},"toolUseID":"permission-1","tool":"shell_command","input":{"command":"printf safe"},"description":"run command"}"#,
     );
     let event = adapter.parse_event(&input).expect("parse tool call");
-    let AgentLifecycle::PreToolUse { tool_name, input, .. } = event.lifecycle else {
+    let AgentLifecycle::PreToolUse {
+        tool_name, input, ..
+    } = event.lifecycle
+    else {
         panic!("tool.call must retain PreToolUse policy matching");
     };
     assert_eq!(tool_name, "shell_command");

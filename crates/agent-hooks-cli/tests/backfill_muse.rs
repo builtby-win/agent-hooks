@@ -48,7 +48,11 @@ fn record(seq: u64, payload_type: &str, payload: Value) -> Value {
 }
 
 fn run_event(seq: u64, event: Value) -> Value {
-    record(seq, "runtime.session", json!({"kind": "run", "run_id": "run-1", "event": event}))
+    record(
+        seq,
+        "runtime.session",
+        json!({"kind": "run", "run_id": "run-1", "event": event}),
+    )
 }
 
 /// Muse wraps some records in a frame whose children are JSON strings.
@@ -68,10 +72,14 @@ fn backfill_imports_muse_sessions_incrementally_and_idempotently() {
     let home = tempfile::TempDir::new().unwrap();
     let dir = home.path().join("history");
     assert!(history_cli(home.path(), &dir, &["init"]).0);
-    let session_dir = home.path().join(".local/share/muse/sessions/2026/01/01/sess-muse");
+    let session_dir = home
+        .path()
+        .join(".local/share/muse/sessions/2026/01/01/sess-muse");
     std::fs::create_dir_all(&session_dir).unwrap();
     // Derived snapshots live in dot-directories and must not be read as logs.
-    let view = home.path().join(".local/share/muse/sessions/.msp-view-g6/x");
+    let view = home
+        .path()
+        .join(".local/share/muse/sessions/.msp-view-g6/x");
     std::fs::create_dir_all(&view).unwrap();
     std::fs::write(view.join("session.jsonl"), "{\"payload_type\":\"x\"}\n").unwrap();
     let log = session_dir.join("session.jsonl");
@@ -123,7 +131,11 @@ fn backfill_imports_muse_sessions_incrementally_and_idempotently() {
     let first = backfill(home.path(), &dir, &[]);
     assert_eq!(first["status"], "imported");
     assert_eq!(
-        (first["files"].as_u64(), first["new"].as_u64(), first["skipped"].as_u64()),
+        (
+            first["files"].as_u64(),
+            first["new"].as_u64(),
+            first["skipped"].as_u64()
+        ),
         (Some(1), Some(6), Some(1)),
         "{first}"
     );
@@ -149,21 +161,37 @@ fn backfill_imports_muse_sessions_incrementally_and_idempotently() {
     assert_eq!(sessions["items"][0]["workspace"], "/work/proj");
 
     let again = backfill(home.path(), &dir, &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
 
     let rescan = backfill(home.path(), &dir, &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(6)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(6))
+    );
     assert_eq!(messages(home.path(), &dir).len(), 4);
 
     // Append-only growth imports only the new record.
     lines.push(
-        run_event(9, json!({"kind": "assistant_message_committed", "message_id": "msg-3", "text": "done"}))
-            .to_string(),
+        run_event(
+            9,
+            json!({"kind": "assistant_message_committed", "message_id": "msg-3", "text": "done"}),
+        )
+        .to_string(),
     );
     write(&lines);
     let grown = backfill(home.path(), &dir, &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(0)), "{grown}");
-    assert_eq!(text_of(&messages(home.path(), &dir), "assistant"), ["looking", "done"]);
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(0)),
+        "{grown}"
+    );
+    assert_eq!(
+        text_of(&messages(home.path(), &dir), "assistant"),
+        ["looking", "done"]
+    );
 }
 
 fn text_of<'a>(items: &'a [Value], kind: &str) -> Vec<&'a str> {

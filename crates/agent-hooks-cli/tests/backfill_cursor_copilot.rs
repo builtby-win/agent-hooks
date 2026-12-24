@@ -81,9 +81,15 @@ fn backfill_imports_cursor_transcripts_idempotently() {
     assert_eq!(tools[1]["tool_name"], "Read");
 
     let again = backfill(home.path(), &dir, "cursor", &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
     let rescan = backfill(home.path(), &dir, "cursor", &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(4)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(4))
+    );
     assert_eq!(messages(home.path(), &dir, "cur-1").len(), 4);
 
     lines.push(
@@ -92,7 +98,10 @@ fn backfill_imports_cursor_transcripts_idempotently() {
     );
     write(&lines);
     let grown = backfill(home.path(), &dir, "cursor", &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(0))
+    );
     assert_eq!(messages(home.path(), &dir, "cur-1").len(), 5);
 }
 
@@ -105,22 +114,61 @@ fn backfill_imports_copilot_events_idempotently() {
     let (home, dir) = setup();
     let session = home.path().join(".copilot/session-state/cop-1");
     std::fs::create_dir_all(&session).unwrap();
-    std::fs::write(session.join("workspace.yaml"), "id: cop-1\ncwd: /work/proj\n").unwrap();
+    std::fs::write(
+        session.join("workspace.yaml"),
+        "id: cop-1\ncwd: /work/proj\n",
+    )
+    .unwrap();
     let events = session.join("events.jsonl");
     let mut lines = vec![
-        event("session.start", "e0", "2026-01-01T00:00:00.000Z", json!({"sessionId": "cop-1"})),
-        event("user.message", "e1", "2026-01-01T00:00:01.000Z", json!({"content": "fix it"})),
-        event("hook.start", "e2", "2026-01-01T00:00:01.500Z", json!({"hookType": "x"})),
-        event("assistant.message", "e3", "2026-01-01T00:00:02.000Z",
-            json!({"messageId": "m1", "content": "on it", "toolRequests": []})),
-        event("tool.execution_start", "e4", "2026-01-01T00:00:03.000Z",
-            json!({"toolCallId": "tc-a", "toolName": "bash", "arguments": {"command": "ls"}})),
-        event("tool.execution_start", "e5", "2026-01-01T00:00:03.100Z",
-            json!({"toolCallId": "tc-b", "toolName": "view", "arguments": {"path": "x"}})),
-        event("tool.execution_complete", "e6", "2026-01-01T00:00:04.000Z",
-            json!({"toolCallId": "tc-a", "success": true, "result": {"content": "file-a"}})),
-        event("tool.execution_complete", "e7", "2026-01-01T00:00:05.000Z",
-            json!({"toolCallId": "tc-b", "success": false, "error": {"message": "boom"}})),
+        event(
+            "session.start",
+            "e0",
+            "2026-01-01T00:00:00.000Z",
+            json!({"sessionId": "cop-1"}),
+        ),
+        event(
+            "user.message",
+            "e1",
+            "2026-01-01T00:00:01.000Z",
+            json!({"content": "fix it"}),
+        ),
+        event(
+            "hook.start",
+            "e2",
+            "2026-01-01T00:00:01.500Z",
+            json!({"hookType": "x"}),
+        ),
+        event(
+            "assistant.message",
+            "e3",
+            "2026-01-01T00:00:02.000Z",
+            json!({"messageId": "m1", "content": "on it", "toolRequests": []}),
+        ),
+        event(
+            "tool.execution_start",
+            "e4",
+            "2026-01-01T00:00:03.000Z",
+            json!({"toolCallId": "tc-a", "toolName": "bash", "arguments": {"command": "ls"}}),
+        ),
+        event(
+            "tool.execution_start",
+            "e5",
+            "2026-01-01T00:00:03.100Z",
+            json!({"toolCallId": "tc-b", "toolName": "view", "arguments": {"path": "x"}}),
+        ),
+        event(
+            "tool.execution_complete",
+            "e6",
+            "2026-01-01T00:00:04.000Z",
+            json!({"toolCallId": "tc-a", "success": true, "result": {"content": "file-a"}}),
+        ),
+        event(
+            "tool.execution_complete",
+            "e7",
+            "2026-01-01T00:00:05.000Z",
+            json!({"toolCallId": "tc-b", "success": false, "error": {"message": "boom"}}),
+        ),
         "not json".to_string(),
     ];
     let write = |lines: &[String]| std::fs::write(&events, lines.join("\n") + "\n").unwrap();
@@ -133,7 +181,11 @@ fn backfill_imports_copilot_events_idempotently() {
     let items = messages(home.path(), &dir, "cop-1");
     assert_eq!(items.len(), 4, "{items:?}");
     let text = |kind: &str| -> Vec<&str> {
-        items.iter().filter(|i| i["kind"] == kind).map(|i| i["text"].as_str().unwrap()).collect()
+        items
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| i["text"].as_str().unwrap())
+            .collect()
     };
     assert_eq!(text("user"), ["fix it"]);
     assert_eq!(text("assistant"), ["on it"]);
@@ -148,14 +200,28 @@ fn backfill_imports_copilot_events_idempotently() {
     assert_eq!(sessions["items"][0]["workspace"], "/work/proj");
 
     let again = backfill(home.path(), &dir, "copilot", &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
     let rescan = backfill(home.path(), &dir, "copilot", &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(6)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(6))
+    );
     assert_eq!(messages(home.path(), &dir, "cop-1").len(), 4);
 
-    lines.push(event("user.message", "e8", "2026-01-01T00:00:06.000Z", json!({"content": "thanks"})));
+    lines.push(event(
+        "user.message",
+        "e8",
+        "2026-01-01T00:00:06.000Z",
+        json!({"content": "thanks"}),
+    ));
     write(&lines);
     let grown = backfill(home.path(), &dir, "copilot", &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(0))
+    );
     assert_eq!(messages(home.path(), &dir, "cop-1").len(), 5);
 }

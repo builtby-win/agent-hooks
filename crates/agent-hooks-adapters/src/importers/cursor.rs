@@ -124,12 +124,7 @@ struct Row<'a> {
 /// Emit the captures of one transcript row. `false` when the row looked like
 /// a message but could not be mapped; rows without a role (status/error
 /// markers) are not conversation and report `true`.
-fn map_line(
-    row: &Value,
-    ctx: &Row,
-    timestamp_ms: &mut u64,
-    sink: &mut dyn FnMut(Capture),
-) -> bool {
+fn map_line(row: &Value, ctx: &Row, timestamp_ms: &mut u64, sink: &mut dyn FnMut(Capture)) -> bool {
     let (kind, assistant) = match row.get("role").and_then(Value::as_str) {
         Some("user") => (HistoryEntryKind::User, false),
         Some("assistant") => (HistoryEntryKind::Assistant, true),

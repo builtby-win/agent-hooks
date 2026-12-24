@@ -61,13 +61,21 @@ impl TranscriptImporter for AmpImporter {
     ) -> Result<ImportProgress, AdapterError> {
         let thread: Value = match serde_json::from_slice(&std::fs::read(path)?) {
             Ok(thread) => thread,
-            Err(_) => return Ok(ImportProgress { offset: 0, skipped: 1 }),
+            Err(_) => {
+                return Ok(ImportProgress {
+                    offset: 0,
+                    skipped: 1,
+                })
+            }
         };
         let (Some(session_id), Some(messages)) = (
             thread.get("id").and_then(Value::as_str),
             thread.get("messages").and_then(Value::as_array),
         ) else {
-            return Ok(ImportProgress { offset: 0, skipped: 1 });
+            return Ok(ImportProgress {
+                offset: 0,
+                skipped: 1,
+            });
         };
         let mut thread_ctx = Thread {
             id: session_id,
@@ -210,7 +218,12 @@ impl Thread<'_> {
                     };
                     sink(capture(
                         tool_delivery_id(id, "result"),
-                        tool(id, self.tool_names.get(id).map(String::as_str), status, output),
+                        tool(
+                            id,
+                            self.tool_names.get(id).map(String::as_str),
+                            status,
+                            output,
+                        ),
                     ));
                 }
                 _ => {}

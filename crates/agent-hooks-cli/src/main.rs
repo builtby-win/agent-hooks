@@ -3,8 +3,8 @@ mod commands;
 mod paths;
 
 use clap::Parser;
-use std::io::Write;
 use cli::{Cli, Commands};
+use std::io::Write;
 
 fn main() -> anyhow::Result<()> {
     let cli = match Cli::try_parse() {

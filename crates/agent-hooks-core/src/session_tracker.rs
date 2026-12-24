@@ -520,10 +520,7 @@ mod tests {
             .get("claude-code", "sess-1")
             .expect("session exists");
         let last_ev = &sess.last_event;
-        assert_eq!(
-            last_ev.cwd,
-            Some(PathBuf::from("/Users/developer/project"))
-        );
+        assert_eq!(last_ev.cwd, Some(PathBuf::from("/Users/developer/project")));
         assert_eq!(
             last_ev.git_worktree,
             Some(PathBuf::from("/Users/developer/project"))

@@ -4,7 +4,9 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use agent_hooks_protocol::rpc::{event_passes_filter, PromptResolvedParams, MAX_LINE_BYTES, PROMPT_RESOLVED_METHOD};
+use agent_hooks_protocol::rpc::{
+    event_passes_filter, PromptResolvedParams, MAX_LINE_BYTES, PROMPT_RESOLVED_METHOD,
+};
 use agent_hooks_protocol::{
     AgentEvent, Decide, DecideScope, NormalizedStatus, PromptDecision, SubscriptionFilter,
 };
@@ -649,9 +651,12 @@ async fn try_rpc_call(
     // Read one line response with timeout
     let mut reader = BufReader::new(stream);
     let mut buf = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(5), read_line_bounded(&mut reader, &mut buf))
-        .await
-        .map_err(|_| ClientError::Timeout)??;
+    let n = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_line_bounded(&mut reader, &mut buf),
+    )
+    .await
+    .map_err(|_| ClientError::Timeout)??;
 
     if n == 0 {
         return Err(ClientError::Disconnected);

@@ -103,7 +103,7 @@
       },
       "extraction": {
         "session_id": ["conversationId", "conversation_id", "sessionId", "session_id"],
-        "parent_session_id": ["parent_session_id", "parentSessionId", "parentSessionID", "parent_id", "parentId", "parentID", "parent_session_hash", "parentSessionHash", "session.parent_id", "session.parent_session_id", "session.parentSessionId", "session.parent_session_hash", "properties.session.parent_id", "properties.session.parent_session_id"],
+        "parent_session_id": ["parent_session_id", "parentSessionId", "parentSessionID", "parent_id", "parentId", "parentID", "parent_session_hash", "parentSessionHash", "session.parent_id", "session.parent_session_id", "session.parentSessionId", "session.parent_session_hash", "properties.session.parent_id", "properties.session.parent_session_id", {"transcript": "parent_session"}],
         "cwd": ["workspacePaths", "toolCall.args.Cwd", "cwd", "workspace_path"],
         "prompt": ["prompt", "user_prompt", "userPrompt", "message", "input", "content", {"transcript": "latest_prompt"}],
         "tool_name": ["toolCall.name", "tool_name"],

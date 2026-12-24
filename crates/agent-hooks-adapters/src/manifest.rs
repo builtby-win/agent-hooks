@@ -169,6 +169,7 @@ pub enum TranscriptExtract {
     LatestPrompt,
     LatestAssistant,
     FirstTimestamp,
+    ParentSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

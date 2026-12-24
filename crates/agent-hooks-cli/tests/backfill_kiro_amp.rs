@@ -68,11 +68,11 @@ fn backfill_imports_kiro_sessions_idempotently() {
             "content": [{"kind": "text", "data": "fix the bug"}],
             "meta": {"timestamp": 1_767_225_660}}}),
         json!({"version": "v1", "kind": "AssistantMessage", "data": {"message_id": "m2",
-            "content": [
-                {"kind": "text", "data": "looking"},
-                {"kind": "toolUse", "data": {"toolUseId": "tu_a", "name": "read", "input": {"path": "x"}}},
-                {"kind": "toolUse", "data": {"toolUseId": "tu_b", "name": "shell", "input": {"cmd": "ls"}}},
-            ]}}),
+        "content": [
+            {"kind": "text", "data": "looking"},
+            {"kind": "toolUse", "data": {"toolUseId": "tu_a", "name": "read", "input": {"path": "x"}}},
+            {"kind": "toolUse", "data": {"toolUseId": "tu_b", "name": "shell", "input": {"cmd": "ls"}}},
+        ]}}),
         json!({"version": "v1", "kind": "ToolResults", "data": {"message_id": "m3",
             "content": [
                 {"kind": "toolResult", "data": {"toolUseId": "tu_a", "status": "success",
@@ -93,7 +93,11 @@ fn backfill_imports_kiro_sessions_idempotently() {
     let items = messages(home.path(), &dir, "k-1");
     assert_eq!(items.len(), 4, "{items:?}");
     let by_kind = |kind: &str| -> Vec<&str> {
-        items.iter().filter(|i| i["kind"] == kind).map(|i| i["text"].as_str().unwrap()).collect()
+        items
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| i["text"].as_str().unwrap())
+            .collect()
     };
     assert_eq!(by_kind("user"), ["fix the bug"]);
     assert_eq!(by_kind("assistant"), ["looking"]);
@@ -108,17 +112,29 @@ fn backfill_imports_kiro_sessions_idempotently() {
     assert_eq!(sessions_page["items"][0]["workspace"], "/work/app");
 
     let again = backfill(home.path(), &dir, "kiro", &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
     let rescan = backfill(home.path(), &dir, "kiro", &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(6)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(6))
+    );
     assert_eq!(messages(home.path(), &dir, "k-1").len(), 4);
 
     let mut grown = std::fs::read_to_string(&transcript).unwrap();
-    grown += &jsonl(&[json!({"version": "v1", "kind": "Prompt", "data": {"message_id": "m4",
-        "content": [{"kind": "text", "data": "thanks"}], "meta": {"timestamp": 1_767_225_700}}})]);
+    grown += &jsonl(&[
+        json!({"version": "v1", "kind": "Prompt", "data": {"message_id": "m4",
+        "content": [{"kind": "text", "data": "thanks"}], "meta": {"timestamp": 1_767_225_700}}}),
+    ]);
     std::fs::write(&transcript, grown).unwrap();
     let grown = backfill(home.path(), &dir, "kiro", &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(0)), "{grown}");
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(0)),
+        "{grown}"
+    );
     assert_eq!(messages(home.path(), &dir, "k-1").len(), 5);
 }
 
@@ -164,7 +180,10 @@ fn backfill_imports_amp_threads_idempotently() {
     assert_eq!(items.len(), 4, "{items:?}");
     let tool = |id: &str| items.iter().find(|i| i["tool_call_id"] == id).unwrap();
     assert_eq!(tool("toolu_a")["tool_status"], "completed");
-    assert_eq!(tool("toolu_a")["tool_output"], r#"{"exitCode":0,"output":"file-a"}"#);
+    assert_eq!(
+        tool("toolu_a")["tool_output"],
+        r#"{"exitCode":0,"output":"file-a"}"#
+    );
     assert_eq!(tool("toolu_a")["tool_name"], "Bash");
     assert_eq!(tool("toolu_b")["tool_status"], "failed");
     assert_eq!(tool("toolu_b")["tool_output"], "boom");
@@ -177,9 +196,16 @@ fn backfill_imports_amp_threads_idempotently() {
         "meta": {"sentAt": 1_767_225_700_000_u64},
         "content": [{"type": "text", "text": "thanks"}]})]);
     let grown = backfill(home.path(), &dir, "amp", &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(6)), "{grown}");
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(6)),
+        "{grown}"
+    );
     assert_eq!(messages(home.path(), &dir, "T-1").len(), 5);
 
     let rescan = backfill(home.path(), &dir, "amp", &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(7)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(7))
+    );
 }

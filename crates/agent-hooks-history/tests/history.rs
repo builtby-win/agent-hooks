@@ -6,8 +6,9 @@ use agent_hooks_history::{
 };
 use agent_hooks_protocol::event::cap_chars;
 use agent_hooks_protocol::{
-    AgentEvent, AgentLifecycle, Capture, CaptureEntry, EventContext, HistoryEntryKind, HistoryErrorCode, HistoryIdentity,
-    HistoryMessagesPage, HistorySessionKey, HistoryToolStatus, LOCAL_ORIGIN,
+    AgentEvent, AgentLifecycle, Capture, CaptureEntry, EventContext, HistoryEntryKind,
+    HistoryErrorCode, HistoryIdentity, HistoryMessagesPage, HistorySessionKey, HistoryToolStatus,
+    LOCAL_ORIGIN,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;

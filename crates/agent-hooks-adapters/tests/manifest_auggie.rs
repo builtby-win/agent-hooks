@@ -46,7 +46,10 @@ fn auggie_manifest_is_unverified_docs_only_with_agent_cli() {
         manifest.aliases,
         vec!["augment", "augment-cli", "augment-code", "augment_code"]
     );
-    assert!(manifest.unverified, "auggie is docs-only until verified live");
+    assert!(
+        manifest.unverified,
+        "auggie is docs-only until verified live"
+    );
     let v1 = &manifest.versions["v1"];
     assert!(
         v1.verified_against.is_none(),
@@ -225,7 +228,10 @@ fn auggie_parses_tool_events() {
             output_preview,
         } => {
             assert_eq!(tool_name, "bash");
-            assert_eq!(output_preview.as_deref(), Some("test result: ok. 12 passed"));
+            assert_eq!(
+                output_preview.as_deref(),
+                Some("test result: ok. 12 passed")
+            );
         }
         ref other => panic!("expected PostToolUse, got {other:?}"),
     }

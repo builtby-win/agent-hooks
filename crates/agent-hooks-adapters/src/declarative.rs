@@ -172,6 +172,30 @@ fn extract_first_prompt(transcript_path: &str) -> Option<String> {
     None
 }
 
+/// Parent of a spawned conversation (Antigravity subagents, whose hooks carry
+/// no parent marker): its transcript opens with a system message `sender=<id>`
+/// from the spawner, where a conversation the user started opens with their
+/// input.
+fn extract_parent_session(transcript_path: &str) -> Option<String> {
+    use std::io::{BufRead, Read};
+    // The opening row holds the whole task prompt; cap it so a huge one cannot
+    // stall a gate hook.
+    const MAX_HEAD: u64 = 1024 * 1024;
+    let path = crate::traits::expand_tilde_path(transcript_path);
+    let file = std::fs::File::open(&path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file.take(MAX_HEAD))
+        .read_line(&mut line)
+        .ok()?;
+    let row: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let field = |name: &str| row.get(name).and_then(serde_json::Value::as_str);
+    if field("source") != Some("SYSTEM") || field("type") != Some("SYSTEM_MESSAGE") {
+        return None;
+    }
+    let (_, rest) = field("content")?.split_once("sender=")?;
+    rest.split_whitespace().next().map(str::to_owned)
+}
+
 /// Bounded JSONL tail buffer and the offset of its first complete line.
 /// Unreadable files yield `None` so extraction falls through to the next source.
 fn read_transcript_tail(transcript_path: &str) -> Option<(Vec<u8>, usize)> {
@@ -390,6 +414,11 @@ fn extract_string_via_sources(
                             return Some(ts.to_string());
                         }
                     }
+                    TranscriptExtract::ParentSession => {
+                        if let Some(id) = extract_parent_session(&tp) {
+                            return Some(id);
+                        }
+                    }
                 }
             }
         }
@@ -452,6 +481,11 @@ fn extract_value_via_sources(
                     TranscriptExtract::FirstTimestamp => {
                         if let Some(ts) = extract_first_timestamp(&tp) {
                             return Some(serde_json::Value::Number(serde_json::Number::from(ts)));
+                        }
+                    }
+                    TranscriptExtract::ParentSession => {
+                        if let Some(id) = extract_parent_session(&tp) {
+                            return Some(serde_json::Value::String(id));
                         }
                     }
                 }

@@ -49,8 +49,14 @@ fn builtin_fx_manifest_parses_with_expected_shape() {
         vs.events["PreToolUse"].verdicts.as_deref(),
         Some(&[Verdict::Allow, Verdict::Deny, Verdict::Ask][..])
     );
-    assert!(matches!(vs.install.first(), Some(InstallOp::JsonHooks { .. })));
-    assert!(matches!(vs.install.get(1), Some(InstallOp::JsonEdit { .. })));
+    assert!(matches!(
+        vs.install.first(),
+        Some(InstallOp::JsonHooks { .. })
+    ));
+    assert!(matches!(
+        vs.install.get(1),
+        Some(InstallOp::JsonEdit { .. })
+    ));
 }
 
 #[test]
@@ -121,7 +127,10 @@ fn fx_ask_user_question_lifts_and_answers_via_deny_block_reason() {
     let request = event.prompt_request().expect("question prompt lifts");
     assert_eq!(request.kind, PromptKind::Question);
     assert_eq!(request.questions.len(), 1);
-    assert_eq!(request.questions[0].question, "What is your favorite color?");
+    assert_eq!(
+        request.questions[0].question,
+        "What is your favorite color?"
+    );
 
     let answered = adapter.format_response(&PromptDecision {
         allow: true,
@@ -136,10 +145,7 @@ fn fx_ask_user_question_lifts_and_answers_via_deny_block_reason() {
         answered["hookSpecificOutput"]["hookEventName"],
         "PreToolUse"
     );
-    assert_eq!(
-        answered["hookSpecificOutput"]["permissionDecision"],
-        "deny"
-    );
+    assert_eq!(answered["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(answered["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .is_some_and(|s| s.contains("What is your favorite color?") && s.contains("Green")));

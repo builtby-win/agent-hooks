@@ -9,7 +9,9 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use agent_hooks_protocol::{stable_hash, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus};
+use agent_hooks_protocol::{
+    stable_hash, Capture, CaptureEntry, HistoryEntryKind, HistoryToolStatus,
+};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -128,7 +130,10 @@ fn session_records(
     let mut rows = messages.query([&session.id])?;
     while let Some(row) = rows.next()? {
         let message_id: String = row.get(0)?;
-        let role = match (row.get::<_, Option<String>>(1)?.as_deref(), row.get::<_, SqlValue>(2)?) {
+        let role = match (
+            row.get::<_, Option<String>>(1)?.as_deref(),
+            row.get::<_, SqlValue>(2)?,
+        ) {
             (Some("user"), _) => HistoryEntryKind::User,
             (Some("assistant"), summary) if summary != SqlValue::Integer(1) => {
                 HistoryEntryKind::Assistant

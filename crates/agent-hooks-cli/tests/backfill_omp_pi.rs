@@ -103,7 +103,11 @@ fn check(harness: &str, root: &str) {
 
     let first = backfill(home.path(), &dir, harness, &[]);
     assert_eq!(first["status"], "imported", "{first}");
-    assert_eq!(counts(&first), [Some(1), Some(7), Some(0), Some(1)], "{first}");
+    assert_eq!(
+        counts(&first),
+        [Some(1), Some(7), Some(0), Some(1)],
+        "{first}"
+    );
 
     let items = messages(home.path(), &dir, &sid);
     let text = |kind: &str| -> Vec<&str> {
@@ -125,11 +129,17 @@ fn check(harness: &str, root: &str) {
 
     // Unchanged file: not re-read.
     let again = backfill(home.path(), &dir, harness, &[]);
-    assert_eq!((again["unchanged"].as_u64(), again["new"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(
+        (again["unchanged"].as_u64(), again["new"].as_u64()),
+        (Some(1), Some(0))
+    );
 
     // Forced re-read: every observation is a duplicate.
     let rescan = backfill(home.path(), &dir, harness, &["--rescan"]);
-    assert_eq!((rescan["new"].as_u64(), rescan["duplicate"].as_u64()), (Some(0), Some(7)));
+    assert_eq!(
+        (rescan["new"].as_u64(), rescan["duplicate"].as_u64()),
+        (Some(0), Some(7))
+    );
     assert_eq!(messages(home.path(), &dir, &sid).len(), 5);
 
     // Append-only growth imports only the new row.
@@ -140,7 +150,11 @@ fn check(harness: &str, root: &str) {
     ));
     write(&lines);
     let grown = backfill(home.path(), &dir, harness, &[]);
-    assert_eq!((grown["new"].as_u64(), grown["duplicate"].as_u64()), (Some(1), Some(0)), "{grown}");
+    assert_eq!(
+        (grown["new"].as_u64(), grown["duplicate"].as_u64()),
+        (Some(1), Some(0)),
+        "{grown}"
+    );
     assert_eq!(messages(home.path(), &dir, &sid).len(), 6);
 
     // A nested subagent transcript is its own session.
@@ -161,7 +175,11 @@ fn check(harness: &str, root: &str) {
     )
     .unwrap();
     let sub = backfill(home.path(), &dir, harness, &[]);
-    assert_eq!((sub["new"].as_u64(), sub["unchanged"].as_u64()), (Some(1), Some(1)), "{sub}");
+    assert_eq!(
+        (sub["new"].as_u64(), sub["unchanged"].as_u64()),
+        (Some(1), Some(1)),
+        "{sub}"
+    );
     assert_eq!(messages(home.path(), &dir, "sub-1").len(), 1);
 }
 

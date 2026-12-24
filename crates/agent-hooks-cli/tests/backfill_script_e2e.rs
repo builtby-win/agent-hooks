@@ -137,10 +137,21 @@ fn import_reads_record_lines_from_stdin() {
         .stdin
         .take()
         .unwrap()
-        .write_all(SCRIPT.lines().filter(|l| l.starts_with("echo '{\"record")).map(|l| &l[6..l.len() - 1]).collect::<Vec<_>>().join("\n").as_bytes())
+        .write_all(
+            SCRIPT
+                .lines()
+                .filter(|l| l.starts_with("echo '{\"record"))
+                .map(|l| &l[6..l.len() - 1])
+                .collect::<Vec<_>>()
+                .join("\n")
+                .as_bytes(),
+        )
         .unwrap();
     let out = child.wait_with_output().unwrap();
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!((report["new"].clone(), report["skipped"].clone()), (json!(2), json!(1)));
+    assert_eq!(
+        (report["new"].clone(), report["skipped"].clone()),
+        (json!(2), json!(1))
+    );
     assert_eq!(texts(home, "fakeh").len(), 2);
 }

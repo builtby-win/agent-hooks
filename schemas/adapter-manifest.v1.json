@@ -41,10 +41,10 @@
     "PresenceSpec": {
       "type": "object",
       "additionalProperties": false,
-      "description": "How `status` tells the agent itself is on this machine, for harnesses whose install targets are files or dirs agent-hooks creates. Either signal sets `exists`.",
+      "description": "Extra signals that the agent is on this machine, shared by `status` and `install --harness all`.",
       "properties": {
-        "paths": { "type": "array", "items": { "type": "string" }, "description": "The agent's own directories (`~` and env vars expand); any existing one counts." },
-        "binaries": { "type": "array", "items": { "type": "string" }, "description": "The agent's executables, looked up on PATH and the usual user bin dirs." }
+        "paths": { "type": "array", "items": { "type": "string" }, "description": "Ignored: directories don't prove the agent is installed. Accepted for older manifests." },
+        "binaries": { "type": "array", "items": { "type": "string" }, "description": "Extra executables that mean the agent is installed (an editor's shell command), looked up on PATH and the usual user bin dirs." }
       }
     },
     "DetectSpec": {

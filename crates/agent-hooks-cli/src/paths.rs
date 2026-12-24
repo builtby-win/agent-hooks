@@ -3,7 +3,7 @@
 //! Single definition site for `expand_tilde` / `expand_env_vars` /
 //! `expand_op_path`, consumed by the install / status / uninstall commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Expand a leading `~/` (or bare `~`) via `HOME`, falling back to
 /// `USERPROFILE`. Anything else passes through untouched.
@@ -108,8 +108,29 @@ pub fn user_cli_dirs() -> Vec<PathBuf> {
     };
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = PathBuf::from(home);
-        for rel in [".local/bin", ".bun/bin", ".cargo/bin", "Library/pnpm"] {
+        // Where installers and Node version managers put CLIs; a GUI app's PATH
+        // has none of these.
+        for rel in [
+            ".local/bin",
+            ".bun/bin",
+            ".cargo/bin",
+            "Library/pnpm",
+            ".local/share/pnpm",
+            ".opencode/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+            ".local/share/fnm/aliases/default/bin",
+            "Library/Application Support/fnm/aliases/default/bin",
+        ] {
             push_unique(home.join(rel));
+        }
+        if let Ok(versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+            for version in versions.flatten() {
+                push_unique(version.path().join("bin"));
+            }
         }
     }
     #[cfg(windows)]
@@ -140,4 +161,53 @@ pub fn user_cli_dirs() -> Vec<PathBuf> {
 /// Joined `PATH` value including [`user_cli_dirs`].
 pub fn user_cli_path_env() -> std::ffi::OsString {
     std::env::join_paths(user_cli_dirs()).unwrap_or_default()
+}
+
+/// True when `name` is an installed CLI in any of [`user_cli_dirs`].
+pub fn has_user_cli(name: &str) -> bool {
+    // `cmd.exe` is Windows' shell, not Command Code: nothing under SystemRoot is an agent.
+    #[cfg(windows)]
+    let system = std::env::var("SystemRoot")
+        .unwrap_or_else(|_| r"C:\Windows".to_string())
+        .to_lowercase();
+    user_cli_dirs().iter().any(|dir| {
+        #[cfg(windows)]
+        if dir.to_string_lossy().to_lowercase().starts_with(&system) {
+            return false;
+        }
+        binary_in_dir(dir, name).is_some()
+    })
+}
+
+/// The executable `name` in `dir`, trying Windows' script and exe extensions.
+pub fn binary_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let cand = dir.join(name);
+    if is_executable_file(&cand) {
+        return Some(cand);
+    }
+    #[cfg(windows)]
+    {
+        for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+            let with_ext = dir.join(format!("{name}{ext}"));
+            if with_ext.is_file() {
+                return Some(with_ext);
+            }
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.is_file()
+            && std::fs::metadata(path)
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }

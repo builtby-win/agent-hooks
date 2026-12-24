@@ -1,5 +1,5 @@
 use crate::cli::InstallArgs;
-use crate::paths::expand_op_path;
+use crate::paths::{expand_op_path, has_user_cli};
 use agent_hooks_adapters::manifest::{
     AdapterManifest, EditMode, EntryShape, InstallOp, StatusLineSpec,
 };
@@ -462,46 +462,34 @@ pub fn run_collect(args: InstallArgs, user_only: bool) -> anyhow::Result<Vec<Har
     Ok(results)
 }
 
-/// A harness counts as detected only when its CLI binary is on PATH
-/// (declared `agent_cli.executables`, else id + aliases).
+/// A harness counts as detected only when one of its executables is installed:
+/// `agent_cli.executables` (else id + aliases), plus `presence.binaries` for
+/// editor shims such as `cursor`. `install --harness all` and `status` share this.
 ///
-/// Config-file existence alone is deliberately NOT detection: `create: true`
-/// install ops and sibling tools can materialize a settings file for a
-/// harness the user never installed (e.g. a stray `~/.qwen/settings.json`),
-/// and treating that file as proof would make `install --harness all`
-/// self-seeding — every run re-installs hooks for phantom harnesses.
-fn is_detected(manifest: &AdapterManifest) -> bool {
+/// Config files and directories are deliberately NOT detection: `create: true`
+/// install ops and sibling tools materialize them for harnesses the user never
+/// installed (e.g. a stray `~/.qwen/settings.json`), so treating them as proof
+/// would be self-seeding.
+pub(crate) fn is_detected(manifest: &AdapterManifest) -> bool {
     let Some(vs) = manifest.versions.get(&manifest.default_version) else {
         return false;
     };
-    if let Some(cli) = vs.agent_cli.as_ref() {
-        if !cli.executables.is_empty() {
-            return cli
-                .executables
-                .iter()
-                .map(String::as_str)
-                .any(is_binary_on_path);
-        }
+    let editor_shims = manifest
+        .presence
+        .iter()
+        .flat_map(|presence| &presence.binaries)
+        .any(|name| has_user_cli(name));
+    if editor_shims {
+        return true;
     }
-    std::iter::once(manifest.id.as_str())
-        .chain(manifest.aliases.iter().map(String::as_str))
-        .any(is_binary_on_path)
-}
-
-fn is_binary_on_path(name: &str) -> bool {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return true;
-            }
-            // Windows exe extension
-            if cfg!(windows) && dir.join(format!("{}.exe", name)).is_file() {
-                return true;
-            }
+    match vs.agent_cli.as_ref() {
+        Some(cli) if !cli.executables.is_empty() => {
+            cli.executables.iter().any(|name| has_user_cli(name))
         }
+        _ => std::iter::once(&manifest.id)
+            .chain(&manifest.aliases)
+            .any(|name| has_user_cli(name)),
     }
-    false
 }
 
 // ---------------------------------------------------------------------------

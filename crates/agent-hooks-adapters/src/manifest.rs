@@ -507,10 +507,12 @@ impl ResponseSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct PresenceSpec {
-    /// The agent's own directories (`~` and env vars expand); any existing one counts.
+    /// Ignored: directories don't prove the agent is installed. Accepted so manifests
+    /// written for older releases still load.
     #[serde(default)]
     pub paths: Vec<String>,
-    /// The agent's executables, looked up on PATH and the usual user bin dirs.
+    /// Extra executables that mean the agent is installed (an editor's shell command),
+    /// looked up on PATH and the usual user bin dirs.
     #[serde(default)]
     pub binaries: Vec<String>,
 }
@@ -1143,9 +1145,8 @@ pub struct AdapterManifest {
     pub unverified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect: Option<DetectSpec>,
-    /// How `status` tells the agent itself is on this machine, for harnesses
-    /// whose install targets are files or dirs agent-hooks creates (a staged
-    /// plugin, a hooks file), so those paths only exist after install.
+    /// Executables beyond `agent_cli.executables` that show the harness is on
+    /// this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<PresenceSpec>,
     /// Per-OS (`std::env::consts::OS`: `macos`, `linux`, `windows`) command

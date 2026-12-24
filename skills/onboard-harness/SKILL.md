@@ -125,8 +125,9 @@ Fill in the manifest to make them pass:
   `TurnEnd` (status stays Running) when the payload matches — for
   weak stops where the agent isn't actually done (antigravity:
   `{"fullyIdle": false}` = background tasks still running).
-- `presence`: `{paths, binaries}` so `agent-hooks status` detects the harness
-  even before hooks or staged plugins are installed.
+- `presence`: `{binaries}`, executables beyond `agent_cli.executables` that mean
+  the harness is installed (an editor's shell command). Config files and
+  directories never count.
 - `agent_cli` (optional, on version spec): verified `executables`,
   `documentation`, `recipe_source`, and tokenized `resume` / `start` / `exec` /
   `models` / `model_aliases` / `model_args` / `yolo_args` recipes from the

@@ -35,7 +35,7 @@ Full agent-ready walkthrough: [`skills/onboard-harness/SKILL.md`](skills/onboard
    ```
    Add `expect_event`, `decision`, and `expect_response` to each fixture. `adapter test` reads top-level `event_hint` automatically and checks `expect_event` (`type`, `session_id`, `tool_name`, `prompt`, `cwd`, `status`, `flavor_text`, `questions_count`) plus `expect_response`.
 4. **Fill in the manifest completely:**
-   - `presence`: `paths` and/or `binaries` so `agent-hooks status` detects the harness before hooks are installed.
+   - `presence.binaries`: executables beyond `agent_cli.executables` that mean the harness is installed (an editor's shell command). Detection never looks at config files or directories.
    - `detect`: `harness_hint`, real fixture-verified `payload_keys_any`, and `event_names`.
    - `install`: use an existing op (`json_hooks`, `toml_hooks`, `toml_list_hooks`, `stage_assets`, `run_command`, `json_edit`, `status_line`). Keep matchers `"*"` (or omit via `entry_shape: "group"` when the host rejects matchers on tool-less events). Set gate timeouts `>= 600` (above the ~330s daemon hold budget) and short observe timeouts (`3`–`30`s) where documented.
    - `events`: explicit per-product host event map (`lifecycle`, `capability`, optional `verdicts`, `demote_when`, `demote_when_subagent`, `entry_shape`, `install: false` for normalize-only aliases).

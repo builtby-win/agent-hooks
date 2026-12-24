@@ -142,7 +142,6 @@ fn scaffold_template(id: &str, extends: Option<&str>) -> serde_json::Value {
             "extends": base,
             "unverified": true,
             "presence": {
-                "paths": [format!("~/.{id}")],
                 "binaries": [id]
             },
             "detect": {
@@ -182,7 +181,6 @@ fn scaffold_template(id: &str, extends: Option<&str>) -> serde_json::Value {
         "default_version": "v1",
         "unverified": true,
         "presence": {
-            "paths": [format!("~/.{id}")],
             "binaries": [id]
         },
         "detect": {

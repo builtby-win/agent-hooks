@@ -22,7 +22,6 @@
     ]
   },
   "presence": {
-    "paths": ["~/.augment"],
     "binaries": ["auggie"]
   },
   "versions": {

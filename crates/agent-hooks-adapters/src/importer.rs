@@ -35,8 +35,12 @@ pub struct ImportProgress {
 /// comes from the hook, so a resumed read never needs an unbounded header.
 pub type FollowParser = fn(&Path, &str, u64, &[u8], &mut dyn FnMut(Capture));
 
+pub fn follow_parser(adapter_id: &str) -> Option<FollowParser> {
+    builtin(adapter_id)?.follow_parser()
+}
+
 pub fn supports_follow(adapter_id: &str) -> bool {
-    builtin(adapter_id).is_some_and(|importer| importer.follow_parser().is_some())
+    follow_parser(adapter_id).is_some()
 }
 
 /// Keep absolute byte positions for the same delivery ids as backfill.

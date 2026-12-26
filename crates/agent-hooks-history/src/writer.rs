@@ -1,5 +1,7 @@
 mod follow;
 
+pub use follow::FollowQuery;
+
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -35,13 +37,47 @@ fn to_i64(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-/// Next value of the global sequence shared by sessions and entries.
-fn alloc_seq(tx: &Connection) -> Result<i64, HistoryError> {
+/// Advance the global sequence shared by sessions and entries by `step` and
+/// return the new value.
+fn alloc_seq_step(tx: &Connection, step: i64) -> Result<i64, HistoryError> {
     Ok(tx.query_row(
-        "UPDATE index_meta SET last_seq = last_seq + 1 WHERE id = 1 RETURNING last_seq",
-        [],
+        "UPDATE index_meta SET last_seq = last_seq + ?1 WHERE id = 1 RETURNING last_seq",
+        [step],
         |r| r.get(0),
     )?)
+}
+
+/// Next value of the global sequence shared by sessions and entries.
+fn alloc_seq(tx: &Connection) -> Result<i64, HistoryError> {
+    alloc_seq_step(tx, 1)
+}
+
+pub(super) fn now_ms() -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    to_i64(now)
+}
+
+pub(super) fn table_exists(conn: &Connection, table: &str) -> Result<bool, HistoryError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+pub(super) enum SeqAlloc {
+    /// Allocate the next sequence number (`last_seq + 1`).
+    Append,
+    /// Skip `n` sequence numbers before a newly inserted tool row so late
+    /// transcript messages that introduced it fit right before it.
+    Reserve(i64),
+    /// Insert at an already-verified free sequence number below `last_seq`.
+    At(i64),
 }
 
 fn entry_key(capture: &Capture, entry: &CaptureEntry) -> String {
@@ -188,15 +224,7 @@ impl HistoryWriter {
     /// first write that needs them and never bump `user_version`, so older
     /// binaries keep using the same store.
     fn table_exists(&self, table: &str) -> Result<bool, HistoryError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [table],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+        table_exists(&self.conn, table)
     }
 
     /// Backfill progress recorded for a transcript file, if any.
@@ -316,13 +344,14 @@ impl HistoryWriter {
     /// store since this writer opened it. A replayed delivery returns before
     /// any row, status, metadata or sequence value is touched.
     pub fn record(&mut self, capture: &Capture) -> Result<RecordOutcome, HistoryError> {
-        self.record_inner(capture, None)
+        self.record_inner(capture, None, false)
     }
 
     fn record_inner(
         &mut self,
         capture: &Capture,
         batch: Option<follow::Batch>,
+        following: bool,
     ) -> Result<RecordOutcome, HistoryError> {
         let mut tx = self
             .conn
@@ -360,7 +389,7 @@ impl HistoryWriter {
         };
 
         if let Some(batch) = &batch {
-            let _ = batch.apply(&mut tx, session_ref, capture);
+            let _ = batch.apply(&mut tx, session_ref, Some(capture));
         }
         if let Some(entry) = &capture.entry {
             let already_followed = batch.is_some()
@@ -373,16 +402,23 @@ impl HistoryWriter {
                         .is_some_and(|(_, last)| last.trim() == text.trim())
                 });
             if !already_followed {
-                upsert_entry(&tx, session_ref, capture, entry)?;
+                let alloc = if following {
+                    SeqAlloc::Reserve(follow::TOOL_ROOM)
+                } else {
+                    SeqAlloc::Append
+                };
+                let (seq, _) = upsert_entry(&tx, session_ref, capture, entry, alloc)?;
+                if following && entry.kind == HistoryEntryKind::Tool {
+                    if let Some(call_id) = entry.tool_call_id.as_deref() {
+                        let _ = follow::mark_tool_inserted(&mut tx, session_ref, call_id, seq);
+                    }
+                }
             }
         }
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         tx.execute(
             "UPDATE index_meta SET last_persisted_ms = ?1 WHERE id = 1",
-            [to_i64(now)],
+            [now_ms()],
         )?;
         tx.commit()?;
         Ok(RecordOutcome::Stored)
@@ -447,7 +483,8 @@ const UPDATE_MESSAGE: &str = "UPDATE entries SET
         text = COALESCE(?3, text),
         turn_id = COALESCE(?5, turn_id),
         last_seen_ms = max(last_seen_ms, ?4)
-     WHERE session_ref = ?1 AND entry_key = ?2";
+     WHERE session_ref = ?1 AND entry_key = ?2
+     RETURNING seq";
 
 /// Tool input phase (a `running` observation). Independent of the output
 /// phase; never regresses a terminal status. `tool_input_ms` is the
@@ -465,7 +502,8 @@ const UPDATE_TOOL_INPUT: &str = "UPDATE entries SET
         tool_status = CASE WHEN tool_status IN ('completed', 'failed')
             THEN tool_status ELSE COALESCE(?7, tool_status) END,
         last_seen_ms = max(last_seen_ms, ?4)
-     WHERE session_ref = ?1 AND entry_key = ?2";
+     WHERE session_ref = ?1 AND entry_key = ?2
+     RETURNING seq";
 
 /// Tool output phase (a terminal observation). `tool_output_ms` tracks the
 /// stored output payload exactly as `tool_input_ms` does; `tool_status_ms`
@@ -486,14 +524,16 @@ const UPDATE_TOOL_OUTPUT: &str = "UPDATE entries SET
         turn_id = COALESCE(?5, turn_id),
         tool_name = COALESCE(?6, tool_name),
         last_seen_ms = max(last_seen_ms, ?4)
-     WHERE session_ref = ?1 AND entry_key = ?2";
+     WHERE session_ref = ?1 AND entry_key = ?2
+     RETURNING seq";
 
 fn upsert_entry(
     tx: &Connection,
     session_ref: i64,
     c: &Capture,
     entry: &CaptureEntry,
-) -> Result<(), HistoryError> {
+    alloc: SeqAlloc,
+) -> Result<(i64, bool), HistoryError> {
     let ts = to_i64(c.timestamp_ms);
     let key = entry_key(c, entry);
     let status = entry.tool_status.map(HistoryToolStatus::as_str);
@@ -503,30 +543,36 @@ fn upsert_entry(
         Some(HistoryToolStatus::Completed | HistoryToolStatus::Failed)
     );
 
-    let changed = match entry.kind {
-        HistoryEntryKind::User | HistoryEntryKind::Assistant => tx.execute(
-            UPDATE_MESSAGE,
-            params![session_ref, key, payload, ts, c.turn_id],
-        )?,
-        HistoryEntryKind::Tool => tx.execute(
-            if terminal {
-                UPDATE_TOOL_OUTPUT
-            } else {
-                UPDATE_TOOL_INPUT
-            },
-            params![
-                session_ref,
-                key,
-                payload,
-                ts,
-                c.turn_id,
-                entry.tool_name,
-                status
-            ],
-        )?,
+    let updated: Option<i64> = match entry.kind {
+        HistoryEntryKind::User | HistoryEntryKind::Assistant => tx
+            .query_row(
+                UPDATE_MESSAGE,
+                params![session_ref, key, payload, ts, c.turn_id],
+                |r| r.get(0),
+            )
+            .optional()?,
+        HistoryEntryKind::Tool => tx
+            .query_row(
+                if terminal {
+                    UPDATE_TOOL_OUTPUT
+                } else {
+                    UPDATE_TOOL_INPUT
+                },
+                params![
+                    session_ref,
+                    key,
+                    payload,
+                    ts,
+                    c.turn_id,
+                    entry.tool_name,
+                    status
+                ],
+                |r| r.get(0),
+            )
+            .optional()?,
     };
-    if changed > 0 {
-        return Ok(());
+    if let Some(seq) = updated {
+        return Ok((seq, false));
     }
 
     let is_tool = entry.kind == HistoryEntryKind::Tool;
@@ -545,7 +591,12 @@ fn upsert_entry(
     let tool_output_ms = (is_tool && terminal && has_payload).then_some(ts);
     let tool_status_ms = (is_tool && terminal).then_some(ts);
 
-    let seq = alloc_seq(tx)?;
+    let seq = match alloc {
+        SeqAlloc::Append => alloc_seq(tx)?,
+        SeqAlloc::Reserve(room) if is_tool => alloc_seq_step(tx, room + 1)?,
+        SeqAlloc::Reserve(_) => alloc_seq(tx)?,
+        SeqAlloc::At(seq) => seq,
+    };
     tx.execute(
         "INSERT INTO entries(seq, session_ref, entry_key, kind, text, tool_input, tool_output,
             tool_input_ms, tool_output_ms, tool_status_ms, turn_id, native_message_id,
@@ -570,5 +621,5 @@ fn upsert_entry(
             ts
         ],
     )?;
-    Ok(())
+    Ok((seq, true))
 }

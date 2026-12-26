@@ -10,8 +10,8 @@ use agent_hooks_adapters::{
     parse_line, AdapterRegistry, HarnessAdapter, ParsedLine, RecordSource, TranscriptImporter,
 };
 use agent_hooks_history::{
-    init_store, resolve_history_dir, BackfillFile, HistoryError, HistoryReader, HistoryWriter,
-    MessageSearchQuery, MessagesQuery, RecordOutcome, SessionsQuery,
+    init_store, resolve_history_dir, BackfillFile, FollowQuery, HistoryError, HistoryReader,
+    HistoryWriter, MessageSearchQuery, MessagesQuery, RecordOutcome, SessionsQuery,
 };
 use agent_hooks_protocol::{
     HistorySearchPage, HistorySessionKey, HISTORY_API_VERSION, LOCAL_ORIGIN,
@@ -22,7 +22,8 @@ use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use crate::cli::{
-    HistoryArgs, HistoryBackfillArgs, HistoryCommand, HistoryImportArgs, HistoryKindArg,
+    HistoryArgs, HistoryBackfillArgs, HistoryCommand, HistoryFollowArgs, HistoryImportArgs,
+    HistoryKindArg,
 };
 
 /// Shown by `history init`: capture is prospective, indefinite, unfiltered by
@@ -72,6 +73,7 @@ pub fn run(args: HistoryArgs) -> anyhow::Result<()> {
                 kinds: a.kind.into_iter().map(entry_kind).collect(),
             },
         ),
+        HistoryCommand::Follow(a) => follow(a),
         HistoryCommand::Search(a) => search(a.history_dir.as_deref(), a.query, a.limit),
         HistoryCommand::Status(a) => status(a.history_dir.as_deref()),
         HistoryCommand::Backfill(a) => backfill(a),
@@ -118,6 +120,30 @@ fn sessions(dir: Option<&Path>, query: SessionsQuery) -> Result<String, HistoryE
 fn messages(dir: Option<&Path>, query: MessagesQuery) -> Result<String, HistoryError> {
     let reader = HistoryReader::open(&resolve_history_dir(dir))?;
     to_json(&reader.messages(&query)?)
+}
+
+#[derive(Serialize)]
+struct FollowOutput {
+    api_version: u32,
+    added: u64,
+}
+
+fn follow(args: HistoryFollowArgs) -> Result<String, HistoryError> {
+    let mut writer = HistoryWriter::open(&resolve_history_dir(args.history_dir.as_deref()))?;
+    writer.set_busy_timeout(std::time::Duration::from_millis(500))?;
+    let added = writer.follow_session(
+        &FollowQuery {
+            session: args.session,
+            harness: args.harness,
+            origin: args.origin,
+            wait: std::time::Duration::from_millis(args.wait_ms.unwrap_or(0)),
+        },
+        agent_hooks_adapters::importer::follow_parser,
+    )?;
+    to_json(&FollowOutput {
+        api_version: HISTORY_API_VERSION,
+        added,
+    })
 }
 
 /// The sessions to search are a JSON array of session keys on stdin, so a

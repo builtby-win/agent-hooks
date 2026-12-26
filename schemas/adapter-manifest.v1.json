@@ -63,6 +63,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "history_follow": { "type": "boolean", "default": false, "description": "Follow new assistant text in hook transcripts using this adapter's native importer. Not inherited by extensions." },
         "verified_against": { "type": "string", "description": "Harness version this spec was last confirmed against a live run (e.g. \"1.4.6\"). Informational only." },
         "agent_cli": { "$ref": "#/$defs/AgentCliSpec" },
         "install": { "type": "array", "items": { "$ref": "#/$defs/InstallOp" } },

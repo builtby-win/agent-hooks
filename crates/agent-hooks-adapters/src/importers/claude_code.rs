@@ -50,6 +50,15 @@ impl TranscriptImporter for ClaudeCodeImporter {
         files
     }
 
+    fn follow_parser(&self) -> Option<crate::importer::FollowParser> {
+        Some(|path, _, offset, bytes, sink| {
+            let mut tool_names = HashMap::new();
+            for (pos, row) in crate::importer::follow_rows(offset, bytes) {
+                map_line(&row, path, pos, &mut tool_names, sink);
+            }
+        })
+    }
+
     fn import_file(
         &self,
         path: &Path,

@@ -1650,6 +1650,7 @@ fn payload_is_subagent_scoped(payload: &serde_json::Value) -> bool {
 // DeclarativeAdapter
 #[derive(Default, Clone)]
 struct EventResponseState {
+    transcript_path: Option<String>,
     host_event: Option<String>,
     capability: Option<Capability>,
     verdicts: Option<Vec<crate::manifest::Verdict>>,
@@ -2034,6 +2035,12 @@ impl HarnessAdapter for DeclarativeAdapter {
         })
     }
 
+    fn history_follow(&self) -> Option<(std::path::PathBuf, crate::importer::FollowParser)> {
+        let path = self.state.lock().transcript_path.clone()?;
+        let parser = self.transcript_importer()?.follow_parser()?;
+        Some((crate::traits::expand_tilde_path(&path), parser))
+    }
+
     fn transcript_importer(&self) -> Option<&dyn crate::importer::TranscriptImporter> {
         self.importer.as_deref()
     }
@@ -2182,6 +2189,9 @@ impl HarnessAdapter for DeclarativeAdapter {
         // capture for format_response
         {
             let mut st = self.state.lock();
+            if self.version_spec().history_follow {
+                st.transcript_path = extract_transcript_path(&payload);
+            }
             st.host_event = Some(host_event.clone());
             st.capability = Some(spec.capability);
             st.verdicts = spec.verdicts.clone();

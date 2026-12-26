@@ -31,7 +31,34 @@ pub struct ImportProgress {
     pub skipped: u64,
 }
 
+/// Parse a bounded slice of complete JSONL rows. The native session id
+/// comes from the hook, so a resumed read never needs an unbounded header.
+pub type FollowParser = fn(&Path, &str, u64, &[u8], &mut dyn FnMut(Capture));
+
+pub fn supports_follow(adapter_id: &str) -> bool {
+    builtin(adapter_id).is_some_and(|importer| importer.follow_parser().is_some())
+}
+
+/// Keep absolute byte positions for the same delivery ids as backfill.
+pub(crate) fn follow_rows(
+    mut offset: u64,
+    bytes: &[u8],
+) -> impl Iterator<Item = (u64, serde_json::Value)> + '_ {
+    bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter_map(move |line| {
+            let pos = offset;
+            offset += line.len() as u64;
+            Some((pos, serde_json::from_slice(line).ok()?))
+        })
+}
+
 pub trait TranscriptImporter: Send + Sync {
+    /// Only supported by importers that can resume from a bounded tail.
+    fn follow_parser(&self) -> Option<FollowParser> {
+        None
+    }
+
     /// `std::env::consts::OS` values (`macos`, `linux`, `windows`) this
     /// importer knows the transcript locations for. `history backfill`
     /// reports `unsupported os` on any other OS instead of scanning.

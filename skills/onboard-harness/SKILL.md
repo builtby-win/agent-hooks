@@ -136,6 +136,9 @@ Fill in the manifest to make them pass:
   (verify from fixtures — no superset guesses); dotted paths
   (`toolCall.name`) walk strictly. Per-event quirks and `flavor_text`
   (optional 300-char display text) go in `extraction_overrides`.
+- Enable `history_follow` on a version only if the native importer supports
+  bounded transcript reads, hooks supply a transcript path, and the harness
+  omits mid-turn assistant text. Leave it off for plugins that emit that text.
 - `ignore_when` / `ignore_cwd_patterns` / `host_timeout_secs`: drop non-user
   noise payloads (Codex realtime voice), reject config dirs as cwd
   (Antigravity `.gemini`), or declare host-enforced timeouts when entries carry

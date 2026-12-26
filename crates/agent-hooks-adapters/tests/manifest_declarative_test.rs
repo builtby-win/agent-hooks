@@ -82,7 +82,7 @@ fn parse_cursor_like_manifest_succeeds() {
     let m = AdapterManifest::parse(CURSOR_LIKE_MANIFEST).expect("parse should succeed");
     assert_eq!(m.id, "cursor-test");
     assert_eq!(m.default_version(), "v1");
-    assert!(m.get_version("v1").is_some());
+    assert!(!m.get_version("v1").unwrap().history_follow);
     assert!(m.get_version("v2").is_none());
 }
 

@@ -215,7 +215,7 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
     // commits before the daemon sees the event, so a subscriber reacting to
     // that event (and a held gate event, which can wait on a human) always
     // finds it in the store.
-    record_history(event.as_ref(), args.origin.as_deref());
+    record_history(event.as_ref(), args.origin.as_deref(), adapter.as_deref());
 
     // 5. Best-effort daemon forward (subscribers + live policy). Gate events
     //    wait long enough for a human decision and retry transport failures
@@ -524,7 +524,11 @@ const HISTORY_LOCK_WAIT: Duration = Duration::from_millis(200);
 /// Persist this event into the opt-in history store, if one exists. A missing
 /// store is the off state and stays silent; any other failure is a stderr
 /// warning (never content) and never changes the hook outcome.
-fn record_history(event: Option<&AgentEvent>, origin: Option<&str>) {
+fn record_history(
+    event: Option<&AgentEvent>,
+    origin: Option<&str>,
+    adapter: Option<&dyn agent_hooks_adapters::HarnessAdapter>,
+) {
     use agent_hooks_history::{resolve_history_dir, HistoryError, HistoryWriter};
     use agent_hooks_protocol::Capture;
     let Some(event) = event else { return };
@@ -546,9 +550,15 @@ fn record_history(event: Option<&AgentEvent>, origin: Option<&str>) {
             return;
         }
     };
-    let result = writer
-        .set_busy_timeout(HISTORY_LOCK_WAIT)
-        .and_then(|()| writer.record(&capture).map(drop));
+    let result = writer.set_busy_timeout(HISTORY_LOCK_WAIT).and_then(|()| {
+        if let Some((path, parse)) = adapter.and_then(|a| a.history_follow()) {
+            writer.record_following(&capture, &path, |offset, bytes, sink| {
+                parse(&path, &capture.session_id, offset, bytes, sink);
+            })
+        } else {
+            writer.record(&capture)
+        }
+    });
     if let Err(e) = result {
         let _ = writeln!(std::io::stderr(), "agent-hooks: history write failed: {e}");
     }

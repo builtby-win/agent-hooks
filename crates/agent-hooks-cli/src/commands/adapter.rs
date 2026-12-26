@@ -341,6 +341,19 @@ fn validate_manifest(manifest: &AdapterManifest) -> Vec<(String, Result<(), Stri
         },
     ));
 
+    for (version, spec) in &manifest.versions {
+        if spec.history_follow {
+            checks.push((
+                format!("{version}.history_follow has a compatible native importer"),
+                if agent_hooks_adapters::importer::supports_follow(&manifest.id) {
+                    Ok(())
+                } else {
+                    Err("history_follow requires a native importer with live support".into())
+                },
+            ));
+        }
+    }
+
     // every events value maps to a known lifecycle
     for (host_event, spec) in &vs.events {
         let lifecycle = spec.lifecycle.as_str();
@@ -1500,6 +1513,16 @@ mod tests {
                 failures
             );
         }
+    }
+
+    #[test]
+    fn history_follow_requires_a_live_importer() {
+        let mut v = scaffold_template("demo-cli", None);
+        v["versions"]["v1"]["history_follow"] = serde_json::json!(true);
+        let manifest = AdapterManifest::parse(&v.to_string()).unwrap();
+        assert!(validate_manifest(&manifest)
+            .iter()
+            .any(|(name, result)| name.contains("history_follow") && result.is_err()));
     }
 
     #[test]

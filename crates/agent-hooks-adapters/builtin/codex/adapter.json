@@ -35,6 +35,7 @@
         "model_args": ["--model", "{model}"],
         "yolo_args": ["--yolo"]
       },
+      "history_follow": true,
       "verified_against": "0.177.4",
       "install": [
         {

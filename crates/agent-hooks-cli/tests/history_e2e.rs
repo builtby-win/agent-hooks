@@ -821,6 +821,310 @@ fn claude_line(kind: &str, uuid: &str, ts: &str, content: Value) -> String {
     .to_string()
 }
 
+struct LiveTranscript {
+    home: tempfile::TempDir,
+    path: PathBuf,
+    harness: &'static str,
+}
+
+impl LiveTranscript {
+    fn new(harness: &'static str) -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        let path = home.path().join("sess-1.jsonl");
+        assert!(history_cli(home.path(), &home.path().join("history"), &["init"]).0);
+        Self {
+            home,
+            path,
+            harness,
+        }
+    }
+
+    fn hook(&self, event: &str, mut payload: Value) {
+        let home = self.home.path();
+        payload["session_id"] = json!("sess-1");
+        payload["transcript_path"] = json!(self.path);
+        let out = shim(home, &home.join("history"), self.harness, event, payload);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !stderr.contains("history"),
+            "{stderr}"
+        );
+    }
+
+    fn append(&self, bytes: &str) {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .unwrap()
+            .write_all(bytes.as_bytes())
+            .unwrap();
+    }
+
+    fn items(&self) -> Vec<Value> {
+        let home = self.home.path();
+        messages(home, &home.join("history"), "sess-1")
+    }
+}
+
+fn assistant(id: &str, text: &str) -> String {
+    claude_line(
+        "assistant",
+        id,
+        "2026-01-01T00:00:01Z",
+        json!([{"type": "text", "text": text}]),
+    ) + "\n"
+}
+
+#[test]
+fn claude_follows_assistant_text_before_tools_and_merges_stop_in_both_orders() {
+    for late in [false, true] {
+        let live = LiveTranscript::new("claude");
+        // The transcript is created only after this first hook.
+        live.hook("UserPromptSubmit", json!({"prompt":"check config"}));
+        live.append(
+            &(claude_line("user", "u1", "2026-01-01T00:00:00Z", json!("check config")) + "\n"),
+        );
+        let mut sidechain: Value = serde_json::from_str(&assistant("sub", "child")).unwrap();
+        sidechain["isSidechain"] = json!(true);
+        live.append(&(sidechain.to_string() + "\n"));
+        for (id, text) in [("a1", "I'll check the config"), ("a2", "One more file")] {
+            let tool = format!("toolu_{id}");
+            live.append(&assistant(id, text));
+            live.append(
+                &(claude_line(
+                    "assistant",
+                    &tool,
+                    "2026-01-01T00:00:02Z",
+                    json!([{"type":"tool_use","id":tool,"name":"Read","input":{"file_path":"x"}}]),
+                ) + "\n"),
+            );
+            live.hook(
+                "PreToolUse",
+                json!({"tool_name":"Read","tool_use_id":tool,"tool_input":{"file_path":"x"}}),
+            );
+            let items = live.items();
+            assert_eq!(items[items.len() - 2]["text"], text);
+            assert_eq!(items.last().unwrap()["tool_call_id"], tool);
+            live.hook(
+                "PostToolUse",
+                json!({"tool_name":"Read","tool_use_id":tool,"tool_response":"ok"}),
+            );
+        }
+        let reply = "All checked. ".repeat(150);
+        let final_line = assistant("final", reply.trim());
+        if !late {
+            live.append(&final_line);
+        }
+        live.hook("Stop", json!({"last_assistant_message":reply}));
+        let before = live.items();
+        assert_eq!(before.len(), 6, "{before:?}");
+        if late {
+            assert!(before[5]["native_message_id"].is_null());
+            live.append(&final_line);
+        }
+        live.hook("UserPromptSubmit", json!({"prompt":"next"}));
+        let items = live.items();
+        let kinds: Vec<_> = items.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+                "tool",
+                "assistant",
+                "user"
+            ]
+        );
+        assert_eq!(items[0]["text"], "check config");
+        assert_eq!(items[1]["native_message_id"], "a1");
+        assert_eq!(items[3]["native_message_id"], "a2");
+        assert_eq!(items[5]["text"].as_str().unwrap().trim(), reply.trim());
+        assert_eq!(items[5]["native_message_id"], "final");
+        assert_eq!(items[5]["seq"], before[5]["seq"]);
+        assert_eq!(items[6]["text"], "next");
+        for tool in tool_rows(&items) {
+            assert_eq!(tool["tool_status"], "completed");
+            assert_eq!(tool["tool_output"], "ok");
+        }
+    }
+}
+
+#[test]
+fn follow_starts_at_eof_on_resume_rewrite_shrink_and_path_change() {
+    let mut live = LiveTranscript::new("claude");
+    for i in 0..50 {
+        live.append(&assistant(&format!("past{i}"), "old"));
+    }
+    live.hook("UserPromptSubmit", json!({"prompt":"resume"}));
+    live.append(&assistant("new", "here"));
+    let tool = json!({"tool_name":"Read","tool_use_id":"toolu_1"});
+    live.hook("PreToolUse", tool.clone());
+    std::fs::write(&live.path, assistant("shrink", "short")).unwrap();
+    live.hook("PreToolUse", tool.clone());
+    std::fs::write(&live.path, assistant("rewrite", "a longer replacement")).unwrap();
+    live.hook("PreToolUse", tool.clone());
+    live.path.set_file_name("moved.jsonl");
+    live.append(&assistant("rewrite", "a longer replacement"));
+    live.append(&assistant("moved", "already here"));
+    live.hook("PreToolUse", tool.clone());
+    live.append(&assistant("last", "after move"));
+    live.hook("PreToolUse", tool);
+    let items = live.items();
+    assert_eq!(items.len(), 4, "{items:?}");
+    assert_eq!(items[1]["text"], "here");
+    assert_eq!(items[3]["text"], "after move");
+}
+
+#[test]
+fn parallel_shims_follow_a_message_once_before_all_eight_tools() {
+    let live = LiveTranscript::new("claude");
+    live.hook("UserPromptSubmit", json!({"prompt":"start"}));
+    live.append(&assistant("a1", "reading"));
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let (live, barrier) = (&live, &barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                live.hook(
+                    "PreToolUse",
+                    json!({"tool_name":"Read","tool_use_id":format!("toolu_{i}")}),
+                );
+            });
+        }
+    });
+    let items = live.items();
+    assert_eq!(items.len(), 10);
+    assert_eq!(items[1]["text"], "reading");
+    assert_eq!(tool_rows(&items).len(), 8);
+}
+
+#[test]
+fn follow_waits_for_complete_lines_and_distinguishes_identical_messages() {
+    let live = LiveTranscript::new("claude");
+    live.hook("UserPromptSubmit", json!({"prompt":"start"}));
+    let line = assistant("one", "Done.");
+    let (first, rest) = line.split_at(line.len() / 2);
+    let tool = json!({"tool_name":"Read","tool_use_id":"toolu_1"});
+    live.append(first);
+    live.hook("PreToolUse", tool.clone());
+    assert_eq!(live.items().len(), 2);
+    live.append(rest);
+    live.hook("PreToolUse", tool);
+    assert_eq!(live.items()[2]["native_message_id"], "one");
+    live.append(&assistant("two", "Done."));
+    live.hook("Stop", json!({"last_assistant_message":"Done."}));
+    let items = live.items();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[2]["native_message_id"], "one");
+    assert_eq!(items[3]["native_message_id"], "two");
+}
+
+#[test]
+fn forwarded_hook_follows_only_the_bounded_tail_in_its_own_origin() {
+    let live = LiveTranscript::new("claude");
+    let home = live.home.path();
+    let dir = home.join("history");
+    let hook = |event, mut payload: Value| {
+        payload["session_id"] = json!("sess-1");
+        payload["transcript_path"] = json!(live.path);
+        let out = shim_via(
+            home,
+            &dir,
+            &home.join("ah.sock"),
+            &["--origin", "box-a"],
+            "claude",
+            event,
+            payload,
+        );
+        assert!(out.status.success());
+    };
+    hook("UserPromptSubmit", json!({"prompt":"check"}));
+    live.append(&assistant("old", "outside window"));
+    live.append(&"x".repeat(8 * 1024 * 1024));
+    // A valid-looking JSON suffix inside the oversized line is not a row.
+    live.append(&assistant("suffix", "inside line"));
+    live.append(&assistant("recent", "inside window"));
+    hook(
+        "PreToolUse",
+        json!({"tool_name":"Read","tool_use_id":"toolu_1"}),
+    );
+    let (ok, page) = history_cli(
+        home,
+        &dir,
+        &["messages", "--session", "sess-1", "--origin", "box-a"],
+    );
+    assert!(ok);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[1]["text"], "inside window");
+    assert_eq!(items[2]["kind"], "tool");
+}
+
+#[test]
+fn codex_follows_rollout_messages_and_reconciles_stop() {
+    let live = LiveTranscript::new("codex");
+    let row = |kind, payload: Value| {
+        json!({"timestamp":"2026-01-01T00:00:01.000Z","type":kind,"payload":payload}).to_string()
+            + "\n"
+    };
+    live.append(&row(
+        "session_meta",
+        json!({"id":"sess-1","cwd":"/work/proj"}),
+    ));
+    live.hook("UserPromptSubmit", json!({"prompt":"start"}));
+    live.append(&row(
+        "turn_context",
+        json!({"turn_id":"t1","cwd":"/work/proj"}),
+    ));
+    live.append(&row(
+        "response_item",
+        json!({"type":"message","id":"m1","role":"assistant",
+        "content":[{"type":"output_text","text":"checking"}]}),
+    ));
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name":"shell","tool_use_id":"call_a","turn_id":"t1"}),
+    );
+    live.append(&row(
+        "response_item",
+        json!({"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"done"}]}),
+    ));
+    live.hook(
+        "Stop",
+        json!({"last_assistant_message":"done","turn_id":"t1"}),
+    );
+    let items = live.items();
+    assert_eq!(items.len(), 4, "{items:?}");
+    assert_eq!(items[1]["text"], "checking");
+    assert_eq!(items[1]["native_message_id"], "m1");
+    assert_eq!(items[2]["kind"], "tool");
+    assert_eq!(items[3]["text"], "done");
+}
+
+#[test]
+fn omp_keeps_plugin_messages_without_following_the_transcript() {
+    let live = LiveTranscript::new("omp");
+    live.append("{\"type\":\"session\",\"id\":\"sess-1\",\"cwd\":\"/work\"}\n");
+    live.hook("UserPromptSubmit", json!({"prompt":"start"}));
+    live.append(
+        &(json!({"type":"message","id":"entry1","timestamp":"2026-01-01T00:00:01Z",
+        "message":{"role":"assistant","content":[{"type":"text","text":"checking"}]}})
+        .to_string()
+            + "\n"),
+    );
+    let reply = json!({"last_assistant_message":"checking","message_id":"reply1"});
+    live.hook("TurnEnd", reply.clone());
+    live.hook("Stop", reply);
+    let items = live.items();
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[1]["native_message_id"], "reply1");
+}
+
 fn backfill(home: &Path, dir: &Path, extra: &[&str]) -> Value {
     let mut args = vec!["backfill"];
     args.extend_from_slice(extra);

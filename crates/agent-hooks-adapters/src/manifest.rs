@@ -928,6 +928,10 @@ pub struct VersionSpec {
     /// shim's budget only; never written into host config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_timeout_secs: Option<u64>,
+    /// Follow new assistant text from the hook's transcript. Native importer
+    /// support is specific to an adapter id, so extensions must opt in afresh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_follow: bool,
     /// Harness version this spec was last confirmed against a live run
     /// (e.g. `"1.4.6"`). Informational only: nothing enforces it. Shown in
     /// the generated README table and `list-adapters --json`.
@@ -1510,6 +1514,9 @@ impl AdapterManifest {
     /// materialized with `extends: None`.
     fn merge_manifest(base: &AdapterManifest, local: &AdapterManifest) -> AdapterManifest {
         let mut versions = base.versions.clone();
+        for version in versions.values_mut() {
+            version.history_follow = false;
+        }
         for (key, local_ver) in &local.versions {
             match versions.get(key) {
                 Some(base_ver) => {
@@ -1599,6 +1606,7 @@ impl AdapterManifest {
                 local.ignore_cwd_patterns.clone()
             },
             host_timeout_secs: local.host_timeout_secs.or(base.host_timeout_secs),
+            history_follow: local.history_follow,
             verified_against: local
                 .verified_against
                 .clone()

@@ -33,6 +33,7 @@
         "model_args": ["--model", "{model}"],
         "yolo_args": ["--dangerously-skip-permissions"]
       },
+      "history_follow": true,
       "verified_against": "2.1.347",
       "install": [
         {

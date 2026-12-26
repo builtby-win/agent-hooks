@@ -1,3 +1,5 @@
+mod follow;
+
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -34,7 +36,7 @@ fn to_i64(ms: u64) -> i64 {
 }
 
 /// Next value of the global sequence shared by sessions and entries.
-fn alloc_seq(tx: &Transaction<'_>) -> Result<i64, HistoryError> {
+fn alloc_seq(tx: &Connection) -> Result<i64, HistoryError> {
     Ok(tx.query_row(
         "UPDATE index_meta SET last_seq = last_seq + 1 WHERE id = 1 RETURNING last_seq",
         [],
@@ -314,7 +316,15 @@ impl HistoryWriter {
     /// store since this writer opened it. A replayed delivery returns before
     /// any row, status, metadata or sequence value is touched.
     pub fn record(&mut self, capture: &Capture) -> Result<RecordOutcome, HistoryError> {
-        let tx = self
+        self.record_inner(capture, None)
+    }
+
+    fn record_inner(
+        &mut self,
+        capture: &Capture,
+        batch: Option<follow::Batch>,
+    ) -> Result<RecordOutcome, HistoryError> {
+        let mut tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = user_version(&tx)?;
@@ -349,8 +359,22 @@ impl HistoryWriter {
             session_ref
         };
 
+        if let Some(batch) = &batch {
+            let _ = batch.apply(&mut tx, session_ref, capture);
+        }
         if let Some(entry) = &capture.entry {
-            upsert_entry(&tx, session_ref, capture, entry)?;
+            let already_followed = batch.is_some()
+                && entry.kind == HistoryEntryKind::Assistant
+                && entry.native_message_id.is_none()
+                && entry.text.as_deref().is_some_and(|text| {
+                    follow::latest_assistant(&tx, session_ref, false)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|(_, last)| last.trim() == text.trim())
+                });
+            if !already_followed {
+                upsert_entry(&tx, session_ref, capture, entry)?;
+            }
         }
 
         let now = SystemTime::now()
@@ -465,7 +489,7 @@ const UPDATE_TOOL_OUTPUT: &str = "UPDATE entries SET
      WHERE session_ref = ?1 AND entry_key = ?2";
 
 fn upsert_entry(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     session_ref: i64,
     c: &Capture,
     entry: &CaptureEntry,

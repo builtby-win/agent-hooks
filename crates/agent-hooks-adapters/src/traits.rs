@@ -159,6 +159,10 @@ pub trait HarnessAdapter: Send + Sync {
     fn entry_timeout_for(&self, _event: &AgentEvent) -> Option<std::time::Duration> {
         None
     }
+    /// Opted-in transcript and bounded parser for the most recent hook.
+    fn history_follow(&self) -> Option<(std::path::PathBuf, crate::importer::FollowParser)> {
+        None
+    }
     /// Optional transcript importer backing `agent-hooks history backfill`.
     /// Default `None`: the adapter has no importer and is reported as such.
     fn transcript_importer(&self) -> Option<&dyn crate::importer::TranscriptImporter> {

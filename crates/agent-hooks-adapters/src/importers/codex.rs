@@ -69,6 +69,19 @@ impl TranscriptImporter for CodexImporter {
         files
     }
 
+    fn follow_parser(&self) -> Option<crate::importer::FollowParser> {
+        Some(|path, session, offset, bytes, sink| {
+            let mut ctx = Context {
+                session_id: session.into(),
+                ..Context::default()
+            };
+            let mut tool_names = HashMap::new();
+            for (pos, row) in crate::importer::follow_rows(offset, bytes) {
+                map_line(&row, path, pos, &mut ctx, &mut tool_names, sink);
+            }
+        })
+    }
+
     fn import_file(
         &self,
         path: &Path,

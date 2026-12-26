@@ -865,6 +865,13 @@ impl LiveTranscript {
         let home = self.home.path();
         messages(home, &home.join("history"), "sess-1")
     }
+
+    fn follow(&self, extra: &[&str]) -> (bool, Value) {
+        let home = self.home.path();
+        let mut args = vec!["follow", "--session", "sess-1"];
+        args.extend_from_slice(extra);
+        history_cli(home, &home.join("history"), &args)
+    }
 }
 
 fn assistant(id: &str, text: &str) -> String {
@@ -873,6 +880,15 @@ fn assistant(id: &str, text: &str) -> String {
         id,
         "2026-01-01T00:00:01Z",
         json!([{"type": "text", "text": text}]),
+    ) + "\n"
+}
+
+fn tool_use(id: &str, name: &str) -> String {
+    claude_line(
+        "assistant",
+        id,
+        "2026-01-01T00:00:02Z",
+        json!([{"type": "tool_use", "id": id, "name": name, "input": {"file_path": "x"}}]),
     ) + "\n"
 }
 
@@ -1014,13 +1030,297 @@ fn follow_waits_for_complete_lines_and_distinguishes_identical_messages() {
     assert_eq!(live.items().len(), 2);
     live.append(rest);
     live.hook("PreToolUse", tool);
-    assert_eq!(live.items()[2]["native_message_id"], "one");
+    // `one` completed after PreToolUse had already stored `toolu_1`, so it
+    // lands in the room right before `toolu_1`.
+    assert_eq!(live.items()[1]["native_message_id"], "one");
+    assert_eq!(live.items()[2]["tool_call_id"], "toolu_1");
     live.append(&assistant("two", "Done."));
     live.hook("Stop", json!({"last_assistant_message":"Done."}));
     let items = live.items();
     assert_eq!(items.len(), 4);
-    assert_eq!(items[2]["native_message_id"], "one");
+    assert_eq!(items[1]["native_message_id"], "one");
+    assert_eq!(items[2]["tool_call_id"], "toolu_1");
     assert_eq!(items[3]["native_message_id"], "two");
+}
+
+#[test]
+fn claude_places_late_assistant_text_before_its_tool_in_real_order() {
+    let live = LiveTranscript::new("claude");
+    live.hook(
+        "UserPromptSubmit",
+        json!({"prompt": "Read a.txt and b.txt."}),
+    );
+    // Real Claude order: PreToolUse runs before the transcript has the intro text.
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1", "tool_input": {"file_path": "a.txt"}}),
+    );
+    live.append(&assistant("a1", "I'll read a.txt"));
+    live.append(&tool_use("toolu_1", "Read"));
+    live.hook(
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1", "tool_response": "retries=3"}),
+    );
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_2", "tool_input": {"file_path": "b.txt"}}),
+    );
+    live.append(&assistant("a2", "a.txt sets retries to 3. Now b.txt."));
+    live.append(&tool_use("toolu_2", "Read"));
+    live.hook(
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_2", "tool_response": "timeout=5"}),
+    );
+    live.append(&assistant(
+        "final",
+        "Together they set retries and timeout.",
+    ));
+    live.hook(
+        "Stop",
+        json!({"last_assistant_message": "Together they set retries and timeout."}),
+    );
+
+    let items = live.items();
+    let kinds: Vec<_> = items.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "assistant"
+        ],
+        "{items:?}"
+    );
+    assert_eq!(items[0]["text"], "Read a.txt and b.txt.");
+    assert_eq!(items[1]["text"], "I'll read a.txt");
+    assert_eq!(items[2]["tool_call_id"], "toolu_1");
+    assert_eq!(items[3]["text"], "a.txt sets retries to 3. Now b.txt.");
+    assert_eq!(items[4]["tool_call_id"], "toolu_2");
+    assert_eq!(items[5]["text"], "Together they set retries and timeout.");
+    assert!(items
+        .windows(2)
+        .all(|w| w[0]["seq"].as_i64().unwrap() < w[1]["seq"].as_i64().unwrap()));
+}
+
+#[test]
+fn claude_places_late_text_when_text_and_tool_use_arrive_in_two_batches() {
+    let live = LiveTranscript::new("claude");
+    live.hook(
+        "UserPromptSubmit",
+        json!({"prompt": "Read a.txt and b.txt."}),
+    );
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1"}),
+    );
+    // Batch 1: only the assistant text arrives.
+    live.append(&assistant("a1", "I'll read a.txt"));
+    let (ok, out) = live.follow(&[]);
+    assert!(ok && out["added"] == 1, "{out}");
+    let mid = live.items();
+    assert_eq!(mid[1]["text"], "I'll read a.txt");
+    assert_eq!(mid[2]["tool_call_id"], "toolu_1");
+    // Batch 2: tool_use arrives later and advances `placed` past toolu_1.
+    live.append(&tool_use("toolu_1", "Read"));
+    live.hook(
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1", "tool_response": "ok"}),
+    );
+
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_2"}),
+    );
+    live.append(&assistant("a2", "Now reading b.txt"));
+    let (ok, out) = live.follow(&[]);
+    assert!(ok && out["added"] == 1, "{out}");
+    live.append(&tool_use("toolu_2", "Read"));
+    live.hook(
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_2", "tool_response": "ok"}),
+    );
+
+    live.append(&assistant("final", "All read."));
+    live.hook("Stop", json!({"last_assistant_message": "All read."}));
+
+    let items = live.items();
+    let kinds: Vec<_> = items.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "assistant"
+        ],
+        "{items:?}"
+    );
+    assert_eq!(items[1]["text"], "I'll read a.txt");
+    assert_eq!(items[2]["tool_call_id"], "toolu_1");
+    assert_eq!(items[3]["text"], "Now reading b.txt");
+    assert_eq!(items[4]["tool_call_id"], "toolu_2");
+    assert_eq!(items[5]["text"], "All read.");
+}
+
+#[test]
+fn parallel_tools_place_late_intro_text_before_lowest_tool_row() {
+    let live = LiveTranscript::new("claude");
+    live.hook("UserPromptSubmit", json!({"prompt": "Read A, B, C"}));
+    // Parallel PreToolUse hooks land out of order: B, A, C.
+    for id in ["toolu_B", "toolu_A", "toolu_C"] {
+        live.hook(
+            "PreToolUse",
+            json!({"tool_name": "Read", "tool_use_id": id}),
+        );
+    }
+    // Transcript flushes: intro text, then tool_use lines in model order A, B, C.
+    live.append(&assistant("a1", "Reading A, B, and C in parallel"));
+    for id in ["toolu_A", "toolu_B", "toolu_C"] {
+        live.append(&tool_use(id, "Read"));
+    }
+    for id in ["toolu_B", "toolu_A", "toolu_C"] {
+        live.hook(
+            "PostToolUse",
+            json!({"tool_name": "Read", "tool_use_id": id, "tool_response": "ok"}),
+        );
+    }
+    live.append(&assistant("final", "Read all three."));
+    live.hook("Stop", json!({"last_assistant_message": "Read all three."}));
+
+    let items = live.items();
+    let kinds: Vec<_> = items.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["user", "assistant", "tool", "tool", "tool", "assistant"],
+        "{items:?}"
+    );
+    assert_eq!(items[1]["text"], "Reading A, B, and C in parallel");
+    assert_eq!(items[2]["tool_call_id"], "toolu_B");
+    assert_eq!(items[3]["tool_call_id"], "toolu_A");
+    assert_eq!(items[4]["tool_call_id"], "toolu_C");
+    assert_eq!(items[5]["text"], "Read all three.");
+}
+
+#[test]
+fn history_follow_waits_for_late_text_and_handles_idle_and_missing_cursors() {
+    let live = LiveTranscript::new("claude");
+    live.hook("UserPromptSubmit", json!({"prompt": "Check file"}));
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1"}),
+    );
+
+    let path = live.path.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(assistant("a1", "Checking the file now").as_bytes())
+            .unwrap();
+    });
+    let started = std::time::Instant::now();
+    let (ok, out) = live.follow(&["--wait-ms", "3000"]);
+    let elapsed = started.elapsed();
+    writer.join().unwrap();
+
+    assert!(ok, "{out}");
+    assert_eq!(out["api_version"], 2);
+    assert_eq!(out["added"], 1);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "follow should return promptly after line appears, took {elapsed:?}"
+    );
+    let items = live.items();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[1]["text"], "Checking the file now");
+    assert_eq!(items[2]["tool_call_id"], "toolu_1");
+    assert_eq!(items[2]["tool_status"], "running");
+
+    // Second call with nothing new returns added: 0.
+    let (ok, again) = live.follow(&[]);
+    assert!(ok, "{again}");
+    assert_eq!(again["api_version"], 2);
+    assert_eq!(again["added"], 0);
+
+    // Unknown session (no cursor) returns added: 0 at once, exit 0.
+    let home = live.home.path();
+    let dir = home.join("history");
+    let (ok, missing) = history_cli(home, &dir, &["follow", "--session", "never-seen"]);
+    assert!(ok, "{missing}");
+    assert_eq!(missing["api_version"], 2);
+    assert_eq!(missing["added"], 0);
+
+    // Unfollowed harness (no live parser / no cursor) returns added: 0, exit 0.
+    let omp = LiveTranscript::new("omp");
+    omp.hook("UserPromptSubmit", json!({"prompt": "hi"}));
+    let (ok, no_parser) = omp.follow(&[]);
+    assert!(ok, "{no_parser}");
+    assert_eq!(no_parser["added"], 0);
+
+    // Missing store gives the same error as other history commands.
+    let empty = tempfile::TempDir::new().unwrap();
+    let (ok, err) = history_cli(
+        empty.path(),
+        &empty.path().join("no-store"),
+        &["follow", "--session", "s"],
+    );
+    assert!(!ok);
+    assert_eq!(err["error"]["code"], "history_disabled");
+}
+
+#[test]
+fn concurrent_follows_and_hook_store_late_text_once() {
+    let live = LiveTranscript::new("claude");
+    live.hook("UserPromptSubmit", json!({"prompt": "start"}));
+    live.hook(
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "toolu_1"}),
+    );
+    live.append(&assistant("a1", "I'll read it"));
+    live.append(&tool_use("toolu_1", "Read"));
+
+    let barrier = std::sync::Barrier::new(3);
+    let (r1, r2) = std::thread::scope(|scope| {
+        let f1 = scope.spawn(|| {
+            barrier.wait();
+            live.follow(&["--wait-ms", "200"])
+        });
+        let f2 = scope.spawn(|| {
+            barrier.wait();
+            live.follow(&["--wait-ms", "200"])
+        });
+        let h = scope.spawn(|| {
+            barrier.wait();
+            live.hook(
+                "PostToolUse",
+                json!({"tool_name": "Read", "tool_use_id": "toolu_1", "tool_response": "ok"}),
+            );
+        });
+        h.join().unwrap();
+        (f1.join().unwrap(), f2.join().unwrap())
+    });
+
+    assert!(r1.0 && r2.0, "{r1:?} {r2:?}");
+    let total_added = r1.1["added"].as_u64().unwrap() + r2.1["added"].as_u64().unwrap();
+    assert!(
+        total_added <= 1,
+        "at most one follow stores it: {r1:?} {r2:?}"
+    );
+
+    let items = live.items();
+    let kinds: Vec<_> = items.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "assistant", "tool"], "{items:?}");
+    assert_eq!(items[1]["text"], "I'll read it");
+    assert_eq!(items[2]["tool_call_id"], "toolu_1");
+    assert_eq!(items[2]["tool_status"], "completed");
 }
 
 #[test]

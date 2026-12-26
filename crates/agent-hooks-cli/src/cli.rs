@@ -226,6 +226,8 @@ pub enum HistoryCommand {
     Sessions(HistorySessionsArgs),
     /// List one session's captured messages and tool markers
     Messages(HistoryMessagesArgs),
+    /// Read newly written assistant messages from a followed session's transcript
+    Follow(HistoryFollowArgs),
     /// Search user/assistant message text; one newest hit per session
     Search(HistorySearchArgs),
     /// Schema version, counts and last persisted time
@@ -321,6 +323,25 @@ pub struct HistoryMessagesArgs {
     /// chat view passes `user,assistant` to skip tool bodies.
     #[arg(long, value_enum, value_delimiter = ',')]
     pub kind: Vec<HistoryKindArg>,
+    /// History directory (default: $AGENT_HOOKS_HISTORY_DIR, else ~/.agent-hooks/history)
+    #[arg(long = "history-dir", value_name = "PATH")]
+    pub history_dir: Option<PathBuf>,
+}
+
+#[derive(Parser, Debug)]
+pub struct HistoryFollowArgs {
+    /// Native session id as reported by the harness
+    #[arg(long)]
+    pub session: String,
+    /// Disambiguate when the same session id exists under several harnesses
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Disambiguate when the same session id exists under several origins
+    #[arg(long)]
+    pub origin: Option<String>,
+    /// Wait up to this many milliseconds for a message to appear (capped at 10000)
+    #[arg(long = "wait-ms", value_name = "N")]
+    pub wait_ms: Option<u64>,
     /// History directory (default: $AGENT_HOOKS_HISTORY_DIR, else ~/.agent-hooks/history)
     #[arg(long = "history-dir", value_name = "PATH")]
     pub history_dir: Option<PathBuf>,

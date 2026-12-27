@@ -1034,3 +1034,67 @@ async fn claude_allow_always_roundtrip_echoes_permission_suggestions() {
         r#"{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedPermissions":[{"patterns":["git status"],"tool_name":"Bash","type":"tool"}]},"hookEventName":"PermissionRequest"}}"#
     );
 }
+
+/// A daemon reached through a slow link: answers every `env.requested` after `delay` and hands
+/// each hook input it is sent to the returned channel.
+#[cfg(unix)]
+fn slow_daemon(socket: &Path, delay: Duration) -> std::sync::mpsc::Receiver<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::os::unix::net::UnixListener::bind(socket).expect("bind slow daemon");
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().expect("clone stream");
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    if message["method"] == "env.requested" {
+                        std::thread::sleep(delay);
+                        let reply = serde_json::json!({"jsonrpc": "2.0", "id": message["id"],
+                            "result": {"passthrough_env": ["MY_PANE"]}});
+                        let _ = writeln!(out, "{reply}");
+                    } else {
+                        let _ = sent.send(message);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    received
+}
+
+/// Every answer takes longer than an event waits, yet the names subscribers ask for are captured:
+/// asked for patiently once, then remembered.
+#[cfg(unix)]
+#[test]
+fn a_slow_daemon_still_gets_the_env_it_asks_for() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("ah.sock");
+    let received = slow_daemon(&socket, Duration::from_millis(250));
+    for pane in ["pane-1", "pane-2"] {
+        let status = Command::new(bin())
+            .args(["hook", "claude-code", "--event", "Stop", "--socket"])
+            .arg(&socket)
+            .env("HOME", home.path())
+            .env("MY_PANE", pane)
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("run shim");
+        assert!(status.success());
+        let input = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("hook input reaches the daemon")
+            .to_string();
+        assert!(
+            input.contains(&format!("\"MY_PANE\":\"{pane}\"")),
+            "{input}"
+        );
+    }
+}

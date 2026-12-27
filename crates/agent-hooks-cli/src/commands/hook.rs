@@ -959,9 +959,17 @@ fn capture_passthrough_env() -> std::collections::HashMap<String, String> {
     out
 }
 
-/// Bound the entire lookup, including connect and any client transport retries.
-/// Subscription is consent: whatever the daemon reports as requested is
-/// captured (plus always-capture names). No allow-list gate.
+/// How long an event waits for the names the daemon's subscribers ask for.
+const ENV_ASK_TIMEOUT: Duration = Duration::from_millis(100);
+/// The wait when nothing recent is remembered. A daemon behind an SSH tunnel can need longer
+/// than [`ENV_ASK_TIMEOUT`] for every answer.
+const ENV_ASK_PATIENT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often one socket is given the patient wait, whether or not it answered.
+const ENV_ASK_REFRESH: Duration = Duration::from_secs(60);
+
+/// The env names subscribers of these daemons ask for. Subscription is consent: whatever a
+/// daemon reports is captured (plus always-capture names), with no allow-list gate. A daemon
+/// too slow for this event is taken at its last answer.
 fn requested_env_names(sockets: &[PathBuf]) -> Vec<String> {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -969,16 +977,34 @@ fn requested_env_names(sockets: &[PathBuf]) -> Vec<String> {
     else {
         return Vec::new();
     };
+    let memory_dir = super::user_hooks::home_dir().map(|h| h.join(".agent-hooks/requested-env"));
     let mut names: Vec<String> = Vec::new();
     for path in sockets.iter().filter(|s| daemon_socket_present(s)) {
+        let memory = memory_dir.as_deref().map(|dir| env_memory_file(dir, path));
+        let remembered = memory.as_deref().and_then(remembered_env_names);
+        let due = remembered.as_ref().is_none_or(|(_, due)| *due);
+        // Without a place to remember the answer, every event would pay the patient wait.
+        let timeout = if due && memory.is_some() {
+            ENV_ASK_PATIENT_TIMEOUT
+        } else {
+            ENV_ASK_TIMEOUT
+        };
         let client = agent_hooks_client::AgentHooksClient::new(path.to_string_lossy().into_owned());
-        let requested = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_millis(100), client.requested_env_names())
+        // Bounds the entire lookup, including connect and any client transport retries.
+        let answer = runtime.block_on(async {
+            tokio::time::timeout(timeout, client.requested_env_names())
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .unwrap_or_default()
         });
+        let before = remembered.map(|(names, _)| names);
+        let changed = answer.is_some() && answer != before;
+        let requested = answer.or(before).unwrap_or_default();
+        if due || changed {
+            if let Some(file) = &memory {
+                remember_env_names(file, &requested);
+            }
+        }
         for name in requested {
             if !names.contains(&name) {
                 names.push(name);
@@ -986,6 +1012,40 @@ fn requested_env_names(sockets: &[PathBuf]) -> Vec<String> {
         }
     }
     names
+}
+
+/// Where the last answer of the daemon at `socket` is kept.
+fn env_memory_file(dir: &Path, socket: &Path) -> PathBuf {
+    let name: String = socket
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    dir.join(name)
+}
+
+/// The names last remembered in `file`, and whether they are due another patient ask.
+fn remembered_env_names(file: &Path) -> Option<(Vec<String>, bool)> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let names: Vec<String> = text.lines().map(str::to_owned).collect();
+    let fresh = std::fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age < ENV_ASK_REFRESH);
+    Some((agent_hooks_protocol::normalize_env_names(&names), !fresh))
+}
+
+/// Best effort. Parallel hooks write the same file, so it is replaced whole.
+fn remember_env_names(file: &Path, names: &[String]) {
+    let Some(dir) = file.parent() else { return };
+    let staged = file.with_extension(std::process::id().to_string());
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&staged, names.join("\n")))
+        .and_then(|()| std::fs::rename(&staged, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
 }
 
 /// The sockets a hook delivers to: each `--socket` given, else the default.

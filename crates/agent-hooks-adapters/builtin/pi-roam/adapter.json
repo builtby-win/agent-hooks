@@ -1,0 +1,124 @@
+{
+  "id": "pi-roam",
+  "display_name": "Pi Roam",
+  "aliases": ["pi_roam", "piroam"],
+  "default_version": "v1",
+  "detect": {
+    "harness_hint": ["pi-roam", "pi_roam", "piroam"],
+    "payload_keys_any": [
+      ["session_id", "sessionId"],
+      ["tool_name", "toolName", "tool"]
+    ],
+    "event_names": [
+      "SessionStart",
+      "SessionEnd",
+      "UserPromptSubmit",
+      "TurnEnd",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop"
+    ]
+  },
+  "presence": {
+    "binaries": ["pi-roam"]
+  },
+  "versions": {
+    "v1": {
+      "install": [
+        {
+          "op": "stage_assets",
+          "stage_dir": "~/.config/pi/plugins/agent-hooks",
+          "assets": [
+            {"path": "plugin.json", "embedded": "pi-roam/plugin.json"},
+            {"path": "package.json", "embedded": "pi-roam/package.json"},
+            {"path": "plugin.ts", "embedded": "pi-roam/plugin.ts"},
+            {"path": "worker.ts", "embedded": "pi-roam/worker.ts"}
+          ],
+          "managed_marker": "//! managed by agent-hooks"
+        },
+        {
+          "op": "stage_assets",
+          "stage_dir": "~/.config/pi/plugins/agent-hooks",
+          "assets": [
+            {"path": "README.md", "embedded": "pi-roam/README.md"}
+          ]
+        }
+      ],
+      "events": {
+        "SessionStart": {"lifecycle": "SessionStart", "capability": "observe"},
+        "SessionEnd": {"lifecycle": "SessionEnd", "capability": "observe"},
+        "UserPromptSubmit": {"lifecycle": "UserPromptSubmit", "capability": "observe"},
+        "TurnEnd": {"lifecycle": "TurnEnd", "capability": "observe"},
+        "PreToolUse": {
+          "lifecycle": "PreToolUse",
+          "capability": "gate",
+          "verdicts": ["allow", "deny"]
+        },
+        "PostToolUse": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "Stop": {"lifecycle": "Stop", "capability": "observe"}
+      },
+      "extraction": {
+        "session_id": ["session_id", "sessionId"],
+        "cwd": ["cwd"],
+        "prompt": ["prompt"],
+        "tool_name": ["tool_name", "toolName"],
+        "tool_input": ["tool_input", "toolInput"],
+        "tool_output": ["tool_output", "toolOutput"],
+        "tool_call_id": ["tool_call_id", "toolCallId"],
+        "error": ["error"],
+        "success": ["success"],
+        "summary": ["summary", "reason"],
+        "message_id": ["message_id", "messageId"],
+        "assistant_message": ["last_assistant_message"]
+      },
+      "extraction_overrides": {
+        "UserPromptSubmit": {
+          "flavor_text": ["prompt"]
+        },
+        "PreToolUse": {
+          "flavor_text": ["tool_input.command", "description"]
+        },
+        "PostToolUse": {
+          "flavor_text": ["tool_output", "error"]
+        },
+        "TurnEnd": {
+          "assistant_message": ["last_assistant_message"],
+          "flavor_text": ["last_assistant_message"]
+        },
+        "Stop": {
+          "summary": ["summary", "last_assistant_message", "reason"],
+          "assistant_message": ["last_assistant_message"],
+          "flavor_text": ["last_assistant_message", "summary", "reason"]
+        }
+      },
+      "response": {
+        "mode": "json",
+        "gate": {
+          "allow": {"decision": "allow"},
+          "deny": {"decision": "deny", "reason": "{reason}"}
+        },
+        "observe": {},
+        "continue": {
+          "continue": {"decision": "block", "reason": "{reason}"},
+          "stop": {}
+        }
+      },
+      "unavailable": [
+        "TurnStart",
+        "PermissionRequest",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "PostToolUseFailure",
+        "Interrupt"
+      ],
+      "notes": {
+        "post_install": [
+          "Restart Pi Roam or apply the plugin on its Plugins page to load ~/.config/pi/plugins/agent-hooks/"
+        ]
+      }
+    }
+  }
+}

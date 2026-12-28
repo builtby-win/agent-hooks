@@ -74,6 +74,7 @@ Source of truth: `crates/agent-hooks-adapters/builtin/*/adapter.json`. `agent-ho
 | OpenCode | `opencode` (`opencode-ai`) | `~/.config/opencode/plugins` | `stage_assets` | Verified (2.1.4) |
 | OpenHands | `openhands` (`openhands-cli`, `openhands_cli`, `open-hands`) | `.openhands/hooks.json` | `json_hooks, matcher_group` | Docs-only |
 | Pi | `pi` (`pi-agent`, `pi_agent`) | `~/.pi/agent/extensions` | `stage_assets` | Verified (1.2.0) |
+| Pi Roam | `pi-roam` (`pi_roam`, `piroam`) | `~/.config/pi/plugins/agent-hooks` | `stage_assets` | Docs-only |
 | Qoder | `qoder` (`qoder-cli`, `qoder_cli`) | `~/.qoder/settings.json`, `.qoder/settings.json`, `.qoder/settings.local.json` | `json_hooks, matcher_group` | Docs-only |
 | Qwen Code | `qwen-code` (`qwen`, `qwen_code`, `qwen-cli`, `qwen_cli`) | `~/.qwen/settings.json`, `.qwen/settings.json` | `json_hooks, matcher_group` | Docs-only |
 

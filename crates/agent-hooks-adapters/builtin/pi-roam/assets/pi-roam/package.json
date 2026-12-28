@@ -1,0 +1,11 @@
+{
+  "name": "@builtbywin/pi-roam-agent-hooks",
+  "version": "0.1.0",
+  "description": "Forwards Pi Roam session, prompt, run, and tool lifecycle events to agent-hooks.",
+  "keywords": ["pi-roam-plugin"],
+  "license": "MIT",
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-roam": "*"
+  }
+}

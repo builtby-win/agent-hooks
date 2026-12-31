@@ -1,4 +1,5 @@
 use crate::cli::DaemonArgs;
+use agent_hooks_adapters::manifest::AdapterManifest;
 use agent_hooks_core::daemon::AgentHooksDaemon;
 use agent_hooks_core::HistoryRecorder;
 use std::path::PathBuf;
@@ -14,6 +15,19 @@ pub async fn run(args: DaemonArgs) -> anyhow::Result<()> {
     let socket_path = args.socket.unwrap_or_else(default_socket_path);
 
     tracing::info!(socket = %socket_path.display(), "starting agent-hooks daemon");
+
+    // A daemon restart usually follows a binary update.
+    for manifest in AdapterManifest::load_tiered_from(&AdapterManifest::trusted_tier_dirs()) {
+        match super::install::refresh_staged_plugin(&manifest) {
+            Ok(0) => {}
+            Ok(_) => {
+                tracing::info!(harness = %manifest.id, "refreshed a plugin an older version installed")
+            }
+            Err(e) => {
+                tracing::warn!(harness = %manifest.id, "could not refresh the installed plugin: {e}")
+            }
+        }
+    }
 
     let mut daemon = AgentHooksDaemon::new();
     if args.history {

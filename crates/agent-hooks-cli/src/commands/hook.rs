@@ -294,6 +294,16 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
         }
     };
     let daemon = daemon_raw.as_deref().map(parse_decision);
+    let started = event
+        .as_ref()
+        .filter(|e| {
+            matches!(
+                e.lifecycle,
+                agent_hooks_protocol::AgentLifecycle::SessionStart { .. }
+            )
+        })
+        .and(adapter.as_ref())
+        .map(|a| a.id().to_string());
 
     // 6. Deny wins from either side: a dead daemon degrades to the local
     //    scripts instead of blanket-allow; a live daemon keeps full veto.
@@ -361,6 +371,13 @@ fn run_inner(args: HookArgs) -> anyhow::Result<()> {
             });
             let _ = writeln!(out, "{}", out_str);
         }
+    }
+    // The harness has its answer. If this binary was updated since it staged
+    // the plugin that called it, the next session loads the current one.
+    if let Some(manifest) =
+        started.and_then(|id| agent_hooks_adapters::manifest::AdapterManifest::load_trusted(&id))
+    {
+        let _ = super::install::refresh_staged_plugin(&manifest);
     }
     // Always exit 0 — never fail the agent's tool execution due to hook infra.
     Ok(())

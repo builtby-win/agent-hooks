@@ -129,6 +129,7 @@ pub fn run(args: SelfInstallArgs) -> anyhow::Result<()> {
                 harness: args.harness.clone(),
                 binary_path: Some(dest.clone()),
                 socket: args.socket.clone(),
+                replace_sockets: args.replace_sockets,
                 context_cmd: None,
                 origin: None,
                 adapter_version: None,

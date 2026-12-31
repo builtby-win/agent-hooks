@@ -5,7 +5,7 @@ use agent_hooks_adapters::manifest::{
 };
 use agent_hooks_adapters::traits::normalize_hint;
 use agent_hooks_adapters::AdapterRegistry;
-use agent_hooks_protocol::rpc::DEFAULT_WINDOWS_PIPE_PATH;
+use agent_hooks_protocol::rpc::{DEFAULT_UNIX_SOCKET_PATH, DEFAULT_WINDOWS_PIPE_PATH};
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -138,6 +138,44 @@ fn hook_command(
         command = format!("{} --adapter-version {}", command, v);
     }
     command
+}
+
+/// The sockets a reinstall embeds: those of each installed hook in `existing`
+/// (its `--socket` values, none meaning the default), then the requested ones.
+///
+/// Hosts sharing one harness config (a release and a dev build, say) each
+/// install with only their own socket. Replacing the list would cut the other
+/// host off, and would change the hook definition on every switch, which makes
+/// Codex ask the user to approve it again.
+fn merge_sockets(existing: &[Vec<PathBuf>], requested: &[PathBuf]) -> Vec<PathBuf> {
+    if existing.is_empty() {
+        return requested.to_vec();
+    }
+    // Not `default_socket_path()`: that reads the installer's environment,
+    // which the agent running the hook does not share.
+    let default = [PathBuf::from(if cfg!(windows) {
+        DEFAULT_WINDOWS_PIPE_PATH
+    } else {
+        DEFAULT_UNIX_SOCKET_PATH
+    })];
+    let mut merged: Vec<PathBuf> = Vec::new();
+    for sockets in existing.iter().map(Vec::as_slice).chain([requested]) {
+        let sockets = if sockets.is_empty() {
+            &default
+        } else {
+            sockets
+        };
+        for socket in sockets {
+            if !merged.contains(socket) {
+                merged.push(socket.clone());
+            }
+        }
+    }
+    // A hook without `--socket` already delivers to the default; leave it be.
+    if merged == default && existing.iter().any(Vec::is_empty) {
+        merged.clear();
+    }
+    merged
 }
 
 /// A label as one shell word: bare when it is only `[A-Za-z0-9@._:+/-]`
@@ -385,6 +423,7 @@ pub fn run_collect(args: InstallArgs, user_only: bool) -> anyhow::Result<Vec<Har
             StageVars {
                 bin: args.binary_path.as_deref(),
                 sockets: &args.socket,
+                replace_sockets: args.replace_sockets,
                 context_cmd: args.context_cmd.as_deref(),
                 origin: args.origin.as_deref(),
             },
@@ -499,10 +538,30 @@ pub(crate) fn is_detected(manifest: &AdapterManifest) -> bool {
 struct Ctx<'a> {
     binary: &'a Path,
     sockets: &'a [PathBuf],
+    replace_sockets: bool,
     context_cmd: Option<&'a Path>,
     origin: Option<&'a str>,
     adapter_version: Option<&'a str>,
     stage_dir: Option<PathBuf>,
+}
+
+impl Ctx<'_> {
+    /// Sockets to embed in a config that already holds `commands` (ours and
+    /// foreign ones alike).
+    fn sockets_beside(&self, commands: &[String], manifest: &AdapterManifest) -> Vec<PathBuf> {
+        if self.replace_sockets {
+            return self.sockets.to_vec();
+        }
+        let existing: Vec<Vec<PathBuf>> = commands
+            .iter()
+            .filter(|c| {
+                crate::commands::uninstall::command_is_ours(c, &manifest.id, &manifest.aliases)
+            })
+            .filter_map(|c| super::status::parse_hook_command(c))
+            .map(|(_, sockets)| sockets.into_iter().map(PathBuf::from).collect())
+            .collect();
+        merge_sockets(&existing, self.sockets)
+    }
 }
 
 /// Install-time settings baked into staged plugin assets. Each is `None`
@@ -514,6 +573,7 @@ struct StageVars<'a> {
     bin: Option<&'a Path>,
     /// Every `--socket`; the asset receives all of them (see `socket_setting`).
     sockets: &'a [PathBuf],
+    replace_sockets: bool,
     context_cmd: Option<&'a Path>,
     origin: Option<&'a str>,
 }
@@ -544,6 +604,7 @@ fn install_for_manifest(
     let mut ctx = Ctx {
         binary,
         sockets: vars.sockets,
+        replace_sockets: vars.replace_sockets,
         context_cmd: vars.context_cmd,
         origin: vars.origin,
         adapter_version,
@@ -888,6 +949,56 @@ fn remove_stale_ours(
     removed
 }
 
+/// Write our `wrapped` entry where the previous install left it, else at the
+/// end, and drop every other stale entry of ours. Codex keys the user's
+/// approval of a hook by its position, so moving ours would also invalidate
+/// the approval of the foreign hooks behind it.
+fn upsert_ours(
+    entries: &mut Vec<serde_json::Value>,
+    wrapped: serde_json::Value,
+    harness_id: &str,
+    aliases: &[String],
+) {
+    let is_ours = |value: &serde_json::Value| {
+        let mut cmds = Vec::new();
+        collect_commands(value, &mut cmds);
+        cmds.iter()
+            .any(|c| crate::commands::uninstall::command_is_ours(c, harness_id, aliases))
+    };
+    let Some(at) = entries.iter().position(is_ours) else {
+        entries.push(wrapped);
+        return;
+    };
+    // `at` and `inner` are the first of ours, so removing the others (the
+    // null placeholder is not one) leaves both indexes valid.
+    let shared_group = entries[at]
+        .get("hooks")
+        .and_then(|h| h.as_array())
+        .filter(|hooks| !hooks.iter().all(is_ours));
+    match shared_group {
+        None => {
+            entries[at] = serde_json::Value::Null;
+            remove_stale_ours(entries, harness_id, aliases);
+            entries[at] = wrapped;
+        }
+        // A group the user shares with other hooks: swap only our handler, if
+        // the group matches the same tools as ours would.
+        Some(hooks)
+            if wrapped.get("hooks").is_some()
+                && wrapped.get("matcher") == entries[at].get("matcher") =>
+        {
+            let inner = hooks.iter().position(is_ours).expect("group holds ours");
+            entries[at]["hooks"][inner] = serde_json::Value::Null;
+            remove_stale_ours(entries, harness_id, aliases);
+            entries[at]["hooks"][inner] = wrapped["hooks"][0].clone();
+        }
+        Some(_) => {
+            remove_stale_ours(entries, harness_id, aliases);
+            entries.push(wrapped);
+        }
+    }
+}
+
 /// Effective entry shape for one host event: an event spec may override the
 /// install op's shape (Antigravity lifecycle events install flat inside the
 /// named bundle; its tool events keep matcher groups).
@@ -1044,13 +1155,17 @@ fn op_json_hooks(
     // Host events come from the installing version's events map (canonical spelling).
     let host_events = version_events(manifest, version);
 
+    let mut installed_commands = Vec::new();
+    collect_commands(&doc, &mut installed_commands);
+    let sockets = ctx.sockets_beside(&installed_commands, manifest);
+
     let mut added = 0usize;
     for host_event in &host_events {
         let command = hook_command(
             ctx.binary,
             &manifest.id,
             host_event,
-            ctx.sockets,
+            &sockets,
             ctx.context_cmd,
             ctx.origin,
             ctx.adapter_version,
@@ -1102,12 +1217,11 @@ fn op_json_hooks(
             // exists in the shape this event prescribes. The same command in
             // a wrong shape (e.g. matcher-wrapped lifecycle hooks the host's
             // parser rejects wholesale) must not short-circuit —
-            // remove_stale_ours prunes it so the reinstall rewrites it.
+            // upsert_ours rewrites it.
             if has_entry_in_shape(vec, &handler, &command, event_shape) {
                 return Ok(false);
             }
-            remove_stale_ours(vec, &manifest.id, &manifest.aliases);
-            vec.push(wrapped);
+            upsert_ours(vec, wrapped, &manifest.id, &manifest.aliases);
             Ok(true)
         })();
         match step {
@@ -1131,26 +1245,50 @@ fn op_json_hooks(
 
 // --- toml_hooks ---
 
-/// Reconcile our TOML hook rows with the commands this install would write.
-/// `None`: the file already holds exactly `commands` (idempotent no-op).
-/// `Some(doc)`: the parsed file with every row of ours removed (stale
-/// binary, socket, or context from an earlier install, including quoted
-/// paths with spaces), ready for a fresh block to be appended. Unparseable
-/// TOML is an error: nothing is written.
-fn reconcile_toml_commands(
+/// Every string value in a TOML config, wherever a hook command may sit
+/// (`command = "..."` rows and bare `<event> = "..."` keys).
+fn collect_toml_strings(table: &toml_edit::Table, out: &mut Vec<String>) {
+    for (_, item) in table.iter() {
+        match item {
+            toml_edit::Item::Value(v) => out.extend(v.as_str().map(str::to_string)),
+            toml_edit::Item::Table(t) => collect_toml_strings(t, out),
+            toml_edit::Item::ArrayOfTables(rows) => {
+                for row in rows.iter() {
+                    collect_toml_strings(row, out);
+                }
+            }
+            toml_edit::Item::None => {}
+        }
+    }
+}
+
+/// Parse a TOML config we are about to edit. Invalid TOML is an error:
+/// nothing is written.
+fn parse_toml_config(
     target: &Path,
     existing: &str,
     manifest: &AdapterManifest,
-    commands: &[String],
-    remove_ours: impl FnOnce(&mut toml_edit::Table) -> usize,
-) -> anyhow::Result<Option<toml_edit::Document>> {
-    let mut doc: toml_edit::Document = existing.parse().map_err(|e| {
+) -> anyhow::Result<toml_edit::Document> {
+    existing.parse().map_err(|e| {
         anyhow::anyhow!(
             "{}: invalid TOML, not modifying it for '{}' ({e})",
             target.display(),
             manifest.id
         )
-    })?;
+    })
+}
+
+/// Reconcile our TOML hook rows with the commands this install would write.
+/// `None`: the file already holds exactly `commands` (idempotent no-op).
+/// `Some(doc)`: `doc` with every row of ours removed (stale binary, socket,
+/// or context from an earlier install, including quoted paths with spaces),
+/// ready for a fresh block to be appended.
+fn reconcile_toml_commands(
+    mut doc: toml_edit::Document,
+    existing: &str,
+    commands: &[String],
+    remove_ours: impl FnOnce(&mut toml_edit::Table) -> usize,
+) -> Option<toml_edit::Document> {
     let ours = remove_ours(doc.as_table_mut());
     // Quote-delimited so a command that is a prefix of a stale one
     // (e.g. one that gained `--socket`) does not read as current.
@@ -1159,9 +1297,9 @@ fn reconcile_toml_commands(
             .iter()
             .all(|c| existing.contains(&format!("\"{}\"", toml_escape(c))))
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(doc))
+    Some(doc)
 }
 
 /// Refuse to append `[<dotted>]` / `[[<dotted>]]` when the document already
@@ -1220,6 +1358,10 @@ fn op_toml_hooks(
 
     let existing =
         read_config(&target).map_err(|e| anyhow::anyhow!("{}: {e}", target.display()))?;
+    let doc = parse_toml_config(&target, &existing, manifest)?;
+    let mut installed_commands = Vec::new();
+    collect_toml_strings(doc.as_table(), &mut installed_commands);
+    let sockets = ctx.sockets_beside(&installed_commands, manifest);
     let host_events = version_events(manifest, version);
     let commands: Vec<String> = host_events
         .iter()
@@ -1228,17 +1370,16 @@ fn op_toml_hooks(
                 ctx.binary,
                 &manifest.id,
                 host_event,
-                ctx.sockets,
+                &sockets,
                 ctx.context_cmd,
                 ctx.origin,
                 ctx.adapter_version,
             )
         })
         .collect();
-    let Some(doc) = reconcile_toml_commands(&target, &existing, manifest, &commands, |t| {
+    let Some(doc) = reconcile_toml_commands(doc, &existing, &commands, |t| {
         crate::commands::uninstall::prune_toml_hooks(t, &manifest.id, &manifest.aliases)
-    })?
-    else {
+    }) else {
         return Ok((0, true));
     };
     for host_event in &host_events {
@@ -1320,6 +1461,10 @@ fn op_toml_list_hooks(
 
     let existing =
         read_config(&target).map_err(|e| anyhow::anyhow!("{}: {e}", target.display()))?;
+    let doc = parse_toml_config(&target, &existing, manifest)?;
+    let mut installed_commands = Vec::new();
+    collect_toml_strings(doc.as_table(), &mut installed_commands);
+    let sockets = ctx.sockets_beside(&installed_commands, manifest);
     let host_events = version_events(manifest, version);
     let commands: Vec<String> = host_events
         .iter()
@@ -1328,22 +1473,21 @@ fn op_toml_list_hooks(
                 ctx.binary,
                 &manifest.id,
                 host_event,
-                ctx.sockets,
+                &sockets,
                 ctx.context_cmd,
                 ctx.origin,
                 ctx.adapter_version,
             )
         })
         .collect();
-    let Some(doc) = reconcile_toml_commands(&target, &existing, manifest, &commands, |t| {
+    let Some(doc) = reconcile_toml_commands(doc, &existing, &commands, |t| {
         crate::commands::uninstall::prune_toml_list_hooks(
             t,
             list_key,
             &manifest.id,
             &manifest.aliases,
         )
-    })?
-    else {
+    }) else {
         return Ok((0, true));
     };
     ensure_toml_path_appendable(&doc, &target, list_key, true)?;
@@ -1397,6 +1541,9 @@ fn toml_command_hooks(
             return Ok((0, existed));
         }
     };
+    let mut installed_commands = Vec::new();
+    collect_toml_strings(doc.as_table(), &mut installed_commands);
+    let sockets = ctx.sockets_beside(&installed_commands, manifest);
     let mut changed = 0usize;
     let mut present = 0usize;
     for host_event in version_events(manifest, version) {
@@ -1404,7 +1551,7 @@ fn toml_command_hooks(
             ctx.binary,
             &manifest.id,
             &host_event,
-            ctx.sockets,
+            &sockets,
             ctx.context_cmd,
             ctx.origin,
             ctx.adapter_version,
@@ -1585,18 +1732,29 @@ fn op_stage_assets(
     let mut written = 0usize;
     for asset in assets {
         let mut content = staged_asset_source(harness, asset, managed_marker)?;
+        let dest = dir.join(&asset.path);
+        let existing = std::fs::read_to_string(&dest).ok();
         // Always rendered from the embedded template, so a reinstall with
         // different settings rewrites the file cleanly.
         if is_code_asset(&asset.path) {
+            let installed: Vec<Vec<PathBuf>> = existing
+                .iter()
+                .filter(|c| !vars.replace_sockets && c.contains("managed by agent-hooks"))
+                .map(|c| super::status::parse_install_socket(c))
+                .map(|sockets| sockets.into_iter().map(PathBuf::from).collect())
+                .collect();
+            let sockets = merge_sockets(&installed, vars.sockets);
+            let vars = StageVars {
+                sockets: &sockets,
+                ..vars
+            };
             content = substitute_install_placeholders(&content, vars);
         }
-        let dest = dir.join(&asset.path);
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let existing = std::fs::read_to_string(&dest).ok();
         if existing.as_deref() != Some(content.as_str()) {
             write_atomic(&dest, &content)?;
             written += 1;
@@ -2042,11 +2200,13 @@ fn op_status_line(
         serde_json::from_str(&strip_jsonc(&data))
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
     };
+    let mut installed_commands = Vec::new();
+    collect_commands(&doc, &mut installed_commands);
     let command = hook_command(
         ctx.binary,
         &manifest.id,
         &spec.event,
-        ctx.sockets,
+        &ctx.sockets_beside(&installed_commands, manifest),
         ctx.context_cmd,
         ctx.origin,
         ctx.adapter_version,
@@ -2504,6 +2664,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             StageVars {
                 bin: Some(Path::new("/opt/agent-hooks")),
                 sockets: &[PathBuf::from("/tmp/a.sock")],
+                replace_sockets: false,
                 context_cmd: Some(Path::new("/opt/b2v")),
                 origin: None,
             },
@@ -2526,6 +2687,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             PLACEHOLDER_ASSET,
             StageVars {
                 sockets: &socks,
+                replace_sockets: false,
                 ..Default::default()
             },
         );
@@ -2550,6 +2712,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
             StageVars {
                 bin: Some(Path::new(r"C:\Program Files\agent-hooks.exe")),
                 sockets: &[PathBuf::from(r#"/tmp/we"ird.sock"#)],
+                replace_sockets: false,
                 context_cmd: None,
                 origin: None,
             },
@@ -2604,6 +2767,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let first = StageVars {
             bin: Some(Path::new("/opt/one/agent-hooks")),
             sockets: &[],
+            replace_sockets: false,
             context_cmd: Some(Path::new("/opt/one/b2v")),
             origin: None,
         };
@@ -2628,6 +2792,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let second = StageVars {
             bin: None,
             sockets: &[PathBuf::from("/tmp/two.sock")],
+            replace_sockets: true,
             context_cmd: Some(Path::new("/opt/two/b2v")),
             origin: None,
         };
@@ -2666,6 +2831,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let vars = StageVars {
             bin: Some(Path::new("/opt/agent-hooks")),
             sockets: &[PathBuf::from("/tmp/a.sock")],
+            replace_sockets: false,
             context_cmd: Some(Path::new("/opt/b2v")),
             origin: None,
         };
@@ -2721,6 +2887,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         Ctx {
             binary: Path::new("/usr/local/bin/agent-hooks"),
             sockets: &[],
+            replace_sockets: false,
             context_cmd,
             origin: None,
             adapter_version: None,
@@ -3363,6 +3530,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let ctx = Ctx {
             binary: Path::new("/usr/local/bin/agent-hooks"),
             sockets: &[],
+            replace_sockets: false,
             context_cmd: None,
             origin: None,
             adapter_version: None,
@@ -3484,6 +3652,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let ctx = Ctx {
             binary: Path::new("/usr/local/bin/agent-hooks"),
             sockets: &[],
+            replace_sockets: false,
             context_cmd: None,
             origin: None,
             adapter_version: None,
@@ -3605,6 +3774,7 @@ const SINGLE = '__AGENT_HOOKS_BIN__';
         let ctx = Ctx {
             binary: Path::new("/usr/local/bin/agent-hooks"),
             sockets: &[],
+            replace_sockets: false,
             context_cmd: None,
             origin: None,
             adapter_version: None,

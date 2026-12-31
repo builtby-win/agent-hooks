@@ -610,7 +610,7 @@ fn staged_asset_sockets(dir: &Path) -> Vec<Vec<String>> {
 }
 
 /// Extract the sockets from an asset's `INSTALL_SOCKET = "<literal>"` line.
-fn parse_install_socket(content: &str) -> Vec<String> {
+pub(crate) fn parse_install_socket(content: &str) -> Vec<String> {
     let Some(rhs) = content.lines().find_map(|line| {
         let line = line.trim();
         let line = line.strip_prefix("const ").unwrap_or(line);
@@ -760,7 +760,7 @@ fn extract_quoted_commands(text: &str, out: &mut Vec<String>) {
 /// The binary token is validated by invocation shape (not by name) so a
 /// hand-edited bogus binary still yields a `dangling-command` warning.
 /// Returns the raw (still quoted/expanded-later) binary token and socket.
-fn parse_hook_command(cmd: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn parse_hook_command(cmd: &str) -> Option<(String, Vec<String>)> {
     let tokens = shell_split(cmd);
     if tokens.is_empty() {
         return None;

@@ -97,13 +97,14 @@ function events(c: Call[]): string[] {
 
 // Load a private copy so module state (per-session sets) is isolated and the
 // install-time tokens can be substituted exactly like the Rust stager does.
-async function load(asset: keyof typeof ASSETS, stage?: { bin?: string; socket?: string; sockets?: string[]; ctx?: string }): Promise<any> {
+async function load(asset: keyof typeof ASSETS, stage?: { bin?: string; socket?: string; sockets?: string[]; ctx?: string; registry?: string }): Promise<any> {
   let src = readFileSync(ASSETS[asset], "utf8");
   if (stage) {
     src = src
       .replace('"__AGENT_HOOKS_BIN__"', JSON.stringify(stage.bin ?? ""))
       .replace('"__AGENT_HOOKS_SOCKET__"', JSON.stringify(stage.sockets ? JSON.stringify(stage.sockets) : (stage.socket ?? "")))
       .replace('"__AGENT_HOOKS_CONTEXT_CMD__"', JSON.stringify(stage.ctx ?? ""));
+    if (stage.registry) src = src.replace('"@oh-my-pi/pi-coding-agent/registry/agent-registry"', JSON.stringify(stage.registry));
   }
   const out = join(dir, `mod-${asset}-${loadSeq++}.ts`);
   writeFileSync(out, src);
@@ -607,6 +608,46 @@ describe("omp asset", () => {
     on.get("session_stop")?.({ last_assistant_message: "two" }, ctx);
     const stops = (await settle(3)).filter((c) => c.args.includes("Stop"));
     expect(stops.map((c) => c.input.last_assistant_message)).toEqual(["one", "two"]);
+  });
+
+  test("a dialog opened after the turn ended waits on the user, once; dialogs inside a turn do not", async () => {
+    reset();
+    const listeners = new Set<() => void>();
+    let via: string[] | undefined;
+    const registry = join(dir, "agent-registry.ts");
+    writeFileSync(registry, "export const AgentRegistry = { global: () => ({ awaits: globalThis.__awaits }) };\n");
+    (globalThis as any).__awaits = {
+      blockedVia: (agent: string, target: string) => (agent === "Main" && target === "@user" ? via : undefined),
+      onChange: (l: () => void) => (listeners.add(l), () => listeners.delete(l)),
+    };
+    const hold = (next: string[] | undefined) => {
+      via = next;
+      for (const l of listeners) l();
+    };
+    const mod = await load("omp", { registry });
+    const { api, on } = fakePi();
+    mod.default(api);
+    const ctx = { sessionManager: new SessionManager("s-yield"), agent: { kind: "main", id: "Main" } };
+    await on.get("before_agent_start")?.({ prompt: "go" }, ctx);
+    reset();
+    on.get("turn_start")?.({}, ctx);
+    hold([]);
+    hold(undefined);
+    on.get("turn_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "Apply it?" }] } }, ctx);
+    // Blocked through a subagent whose dialog is open: that one's own row says so.
+    hold(["Child"]);
+    hold([]);
+    hold([]);
+    hold(undefined);
+    on.get("agent_end")?.({ willContinue: true }, ctx);
+    on.get("turn_start")?.({}, ctx);
+    const c = await settle(4);
+    expect(events(c)).toEqual(["TurnStart", "TurnEnd", "Notification", "TurnStart"]);
+    expect(c[2]?.input).toMatchObject({ session_id: "s-yield", notification_type: "question" });
+    on.get("turn_end")?.({}, ctx);
+    on.get("agent_end")?.({}, ctx);
+    expect(listeners.size).toBe(0);
+    await settle(6);
   });
 
   test("a Stop without a reply does not suppress the later Stop that has it", async () => {

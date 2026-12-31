@@ -19,6 +19,7 @@
 //   before_agent_start       -> UserPromptSubmit (awaited; may inject context)
 //   turn_start               -> TurnStart (busy signal, asserts Running)
 //   turn_end                 -> TurnEnd (busy signal, stays Running)
+//   (dialog after turn_end)  -> Notification "question" (see watchUserWait)
 //   tool_call                -> PreToolUse
 //   tool_result              -> PostToolUse (+ plan_approval_requested)
 //   tool_approval_requested  -> PermissionRequest
@@ -46,6 +47,8 @@ import { basename, dirname, join } from "node:path";
 const HARNESS = "omp";
 // Native events that end a run (-> Stop). See the mapping above.
 const TERMINAL_EVENTS: readonly string[] = ["agent_end", "session_stop"];
+// Module whose agent registry records which agents wait on an open dialog.
+const AGENT_REGISTRY_MODULE = "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 
 // ---- shared pi/omp body: keep byte-identical with the omp asset below this line ----
 
@@ -988,6 +991,44 @@ async function runNativeAskFallback(
   return buildAskResult(questions, answers);
 }
 
+// ---- Questions the harness asks between turns ----
+// omp turns a reply that ends in a question into a form ("yield to ask") after
+// turn_end and holds agent_end until it is answered. No extension event says
+// so, but the agent registry records every agent whose dialog waits on the
+// user, under this id.
+const USER_AWAIT_ID = "@user";
+
+type AgentAwaits = {
+  readonly blockedVia: (agent: string, target: string, sentAt: number) => readonly string[] | undefined;
+  readonly onChange: (listener: () => void) => () => void;
+};
+
+let agentAwaits: AgentAwaits | undefined;
+if (AGENT_REGISTRY_MODULE) {
+  import(AGENT_REGISTRY_MODULE).then(
+    (m: any) => {
+      const awaits = m.AgentRegistry?.global?.()?.awaits;
+      if (typeof awaits?.blockedVia === "function" && typeof awaits.onChange === "function") agentAwaits = awaits;
+    },
+    () => {
+      // Older harness without the registry: such a question stays unreported.
+    },
+  );
+}
+
+// Calls `onWait` once, when `agent` itself (not one it waits for) has a dialog
+// open. Returns the function that stops watching.
+function watchUserWait(agent: unknown, onWait: () => void): () => void {
+  const awaits = agentAwaits;
+  if (!awaits || typeof agent !== "string") return () => {};
+  const stop = awaits.onChange(() => {
+    if (awaits.blockedVia(agent, USER_AWAIT_ID, 0)?.length !== 0) return;
+    stop();
+    onWait();
+  });
+  return stop;
+}
+
 function registerAskBridge(pi: any): boolean {
   if (!canRegisterAskBridge(pi)) return false;
   const z: any = pi.zod.z;
@@ -1072,6 +1113,9 @@ export default function agentHooks(pi: any): void {
   } catch {
     hasAskBridge = false;
   }
+  // Runs from a turn's end to the next turn or the run's end. Dialogs inside a
+  // turn (ask, approvals) report themselves with a prompt that can be answered.
+  let stopWatchingUserWait = () => {};
   for (const [nativeEvent, agentEvent] of Object.entries(EVENT_MAP)) {
     try {
       pi.on(nativeEvent, (payload: any, context: any) => {
@@ -1079,6 +1123,7 @@ export default function agentHooks(pi: any): void {
         const p = payload ?? {};
         const key = sessionKey(p, context);
         if (nativeEvent === "turn_start") stopEmitted.delete(key);
+        if (nativeEvent !== "tool_result") stopWatchingUserWait();
         // The turn's printed reply is captured here, while the run is still
         // Running: a run that never settles (background jobs, willContinue
         // hops) still leaves its assistant text in history via TurnEnd. The
@@ -1107,6 +1152,11 @@ export default function agentHooks(pi: any): void {
         if (planApprovalPending.has(key) && (nativeEvent === "turn_start" || nativeEvent === "turn_end")) return;
         if (turnReply) emit(agentEvent, { ...p, last_assistant_message: turnReply.text, message_id: turnReply.id }, context);
         else emit(agentEvent, p, context);
+        if (nativeEvent === "turn_end") {
+          stopWatchingUserWait = watchUserWait(fields(fields(context).agent).id, () =>
+            emit("Notification", { notification_type: "question", message: "Waiting for your answer." }, context),
+          );
+        }
         // A plan awaiting approval parks the session on the user: surface it
         // as a question-type notification (WaitingForInput).
         if (nativeEvent === "tool_result" && isPlanApprovalResult(p)) {
@@ -1166,6 +1216,7 @@ export default function agentHooks(pi: any): void {
     try {
       pi.on(nativeEvent, (payload: any, context: any) => {
         const p = payload ?? {};
+        stopWatchingUserWait();
         if (!isTerminalAgentEnd(p)) return;
         const key = sessionKey(p, context);
         if (planApprovalPending.has(key)) return;

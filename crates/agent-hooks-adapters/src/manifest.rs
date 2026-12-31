@@ -1417,6 +1417,21 @@ impl AdapterManifest {
         out
     }
 
+    /// The manifest `id` resolves to outside the project tier, for writes no
+    /// one asked for. Parses only that builtin, so the hook shim can afford it.
+    pub fn load_trusted(id: &str) -> Option<AdapterManifest> {
+        Self::trusted_tier_dirs()
+            .iter()
+            .flat_map(|dir| Self::scan_tier(dir))
+            .find(|m| m.id == id)
+            .or_else(|| {
+                let (_, raw) = super::builtin_manifests::BUILTIN_MANIFESTS
+                    .iter()
+                    .find(|(name, _)| *name == id)?;
+                Self::parse(raw).ok()
+            })
+    }
+
     /// Resolve `extends` chains across a fully loaded manifest set.
     ///
     /// Call after all tiers (builtin + user + project) load so a base may

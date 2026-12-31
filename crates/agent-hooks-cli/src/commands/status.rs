@@ -609,30 +609,30 @@ fn staged_asset_sockets(dir: &Path) -> Vec<Vec<String>> {
     out
 }
 
-/// Extract the sockets from an asset's `INSTALL_SOCKET = "<literal>"` line.
-pub(crate) fn parse_install_socket(content: &str) -> Vec<String> {
-    let Some(rhs) = content.lines().find_map(|line| {
+/// The value `install` baked into an asset's `<name> = "<literal>"` line;
+/// `None` when the setting was left unset.
+pub(crate) fn install_setting(content: &str, name: &str) -> Option<String> {
+    let rhs = content.lines().find_map(|line| {
         let line = line.trim();
         let line = line.strip_prefix("const ").unwrap_or(line);
-        line.strip_prefix("INSTALL_SOCKET")?
-            .trim_start()
-            .strip_prefix('=')
-    }) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<String>(rhs.trim().trim_end_matches(';')) else {
-        return Vec::new();
-    };
+        line.strip_prefix(name)?.trim_start().strip_prefix('=')
+    })?;
+    let value = serde_json::from_str::<String>(rhs.trim().trim_end_matches(';')).ok()?;
     let value = value.trim();
-    if value.is_empty() || value.starts_with("__AGENT_HOOKS_") {
+    (!value.is_empty() && !value.starts_with("__AGENT_HOOKS_")).then(|| value.to_string())
+}
+
+/// Extract the sockets from an asset's `INSTALL_SOCKET = "<literal>"` line.
+pub(crate) fn parse_install_socket(content: &str) -> Vec<String> {
+    let Some(value) = install_setting(content, "INSTALL_SOCKET") else {
         return Vec::new();
-    }
+    };
     if value.starts_with('[') {
-        if let Ok(list) = serde_json::from_str::<Vec<String>>(value) {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&value) {
             return list.into_iter().filter(|s| !s.is_empty()).collect();
         }
     }
-    vec![value.to_string()]
+    vec![value]
 }
 
 /// Each distinct agent-hooks hook command in the harness's config files,
@@ -895,7 +895,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 
 /// Compare an embedded binary string against the running exe: equal after
 /// canonicalization (symlink-tolerant), else exact string equality.
-fn same_binary(embedded_expanded: &str, exe: &Path) -> bool {
+pub(crate) fn same_binary(embedded_expanded: &str, exe: &Path) -> bool {
     if embedded_expanded == exe.display().to_string() {
         return true;
     }

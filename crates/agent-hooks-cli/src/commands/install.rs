@@ -1763,6 +1763,99 @@ fn op_stage_assets(
     Ok((dir, written))
 }
 
+/// Restage plugins an older version of this binary staged, keeping the
+/// settings baked into them. Returns how many files changed. Replacing the
+/// binary does not touch the plugins it staged, so they would otherwise keep
+/// running the old code.
+///
+/// A harness is left alone unless its plugin is installed and runs this very
+/// binary: a dev build or a second install must not rewrite another's plugin.
+/// Never pass a project-tier manifest: nobody asked for this write, and a
+/// cloned repo must not choose what it puts where.
+pub(crate) fn refresh_staged_plugin(manifest: &AdapterManifest) -> anyhow::Result<usize> {
+    let Some(vs) = manifest.versions.get(&manifest.default_version) else {
+        return Ok(0);
+    };
+    let mut ops = Vec::new();
+    let mut installed: Vec<String> = Vec::new();
+    for op in &vs.install {
+        let InstallOp::StageAssets {
+            stage_dir,
+            assets,
+            managed_marker,
+        } = op
+        else {
+            continue;
+        };
+        ops.push((stage_dir, assets, managed_marker.as_deref()));
+        let Some(marker) = managed_marker.as_deref() else {
+            continue;
+        };
+        let dir = expand_op_path(stage_dir);
+        installed.extend(
+            assets
+                .iter()
+                .filter_map(|asset| std::fs::read_to_string(dir.join(&asset.path)).ok())
+                .filter(|content| content.lines().next() == Some(marker)),
+        );
+    }
+    if installed.is_empty() {
+        return Ok(0);
+    }
+    let setting = |name: &str| {
+        installed
+            .iter()
+            .find_map(|content| super::status::install_setting(content, name))
+    };
+    let bin = setting("INSTALL_BIN");
+    if !plugin_runs_this_binary(bin.as_deref()) {
+        return Ok(0);
+    }
+    let sockets: Vec<PathBuf> = installed
+        .iter()
+        .map(|content| super::status::parse_install_socket(content))
+        .find(|sockets| !sockets.is_empty())
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let context_cmd = setting("INSTALL_CONTEXT_CMD");
+    let origin = setting("INSTALL_ORIGIN");
+    let vars = StageVars {
+        bin: bin.as_deref().map(Path::new),
+        sockets: &sockets,
+        replace_sockets: true,
+        context_cmd: context_cmd.as_deref().map(Path::new),
+        origin: origin.as_deref(),
+    };
+    let mut written = 0;
+    for (stage_dir, assets, marker) in ops {
+        written += op_stage_assets(&manifest.id, stage_dir, assets, marker, vars)?.1;
+    }
+    Ok(written)
+}
+
+/// Whether a staged plugin spawns the running executable: the binary baked
+/// into it, else the one its own `resolveBinary()` finds.
+fn plugin_runs_this_binary(baked: Option<&str>) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let resolved = match baked {
+        Some(bin) => Some(PathBuf::from(bin)),
+        None => std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .chain([
+                crate::paths::expand_tilde("~/.local/bin"),
+                crate::paths::expand_tilde("~/.cargo/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ])
+            .find_map(|dir| crate::paths::binary_in_dir(&dir, "agent-hooks")),
+    };
+    resolved.is_some_and(|bin| super::status::same_binary(&bin.display().to_string(), &exe))
+}
+
 /// What `install` stages for `asset` before its install placeholders are
 /// filled in. `status` compares installed plugins against this to spot assets
 /// left behind by an older binary.

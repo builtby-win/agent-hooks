@@ -853,7 +853,7 @@ fn remove_stale_ours(
                 let keep = !h
                     .get("command")
                     .and_then(|c| c.as_str())
-                    .is_some_and(&is_ours);
+                    .is_some_and(is_ours);
                 if !keep {
                     removed = true;
                 }
@@ -869,7 +869,7 @@ fn remove_stale_ours(
         let ours = entry
             .get("command")
             .and_then(|c| c.as_str())
-            .is_some_and(&is_ours);
+            .is_some_and(is_ours);
         if ours {
             removed = true;
             return false;

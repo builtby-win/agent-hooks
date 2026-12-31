@@ -55,8 +55,9 @@ pub struct QueueEntry {
 /// [`PromptDecision`]; per-harness rendering stays at the adapter edge.
 ///
 /// Rules, in order: dedupe by `(session_id, key)` → first-claims-the-turn per
-/// `event_id` → timeout/orphan resolves deny (fail-closed) → parked questions
-/// retry on the next gated event, never in parallel.
+/// `event_id` → timeout/orphan denies permissions (fail-closed) and defers
+/// questions to the harness → parked questions retry on the next gated event,
+/// never in parallel.
 #[derive(Debug, Default)]
 pub struct PromptMediator {
     /// prompt_id -> all waiter halves. One answer broadcasts to every joiner.

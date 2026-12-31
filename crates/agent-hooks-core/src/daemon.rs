@@ -47,6 +47,51 @@ const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(30);
 /// it stops counting as a decider while holds wait on it.
 const SUBSCRIBER_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often the daemon checks that its socket path still leads to it.
+#[cfg(unix)]
+const SOCKET_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Take the exclusive lock that says who owns `path`. The kernel drops it with
+/// the process, so a held lock always means a live owner. Connecting cannot
+/// tell: macOS refuses connections to a live listener whose backlog is full.
+#[cfg(unix)]
+fn lock_socket(path: &Path) -> Result<std::fs::File, CoreError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(CoreError::Io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(already_running(path)),
+        Err(std::fs::TryLockError::Error(e)) => Err(CoreError::Io(e)),
+    }
+}
+
+#[cfg(unix)]
+fn already_running(path: &Path) -> CoreError {
+    CoreError::Ipc(format!(
+        "daemon already running on {}: refusing to steal live socket",
+        path.display()
+    ))
+}
+
+/// Device and inode of the file at `path`; `None` when it is gone.
+#[cfg(unix)]
+fn socket_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
 /// Reads newline-delimited lines off a connection's read half on a dedicated
 /// task, so handlers can `select!` on `rx` (cancel-safe, unlike `read_line`)
 /// and a line split across reads is never lost. `rx` yields `None` on EOF, a
@@ -256,18 +301,22 @@ impl AgentHooksDaemon {
     async fn run_unix(&self, path: &Path) -> Result<(), CoreError> {
         use tokio::net::UnixListener;
 
-        // Single-owner: if a live daemon answers, do NOT steal its socket.
-        // Only unlink when nothing is listening (stale file from crash/reboot):
-        // ECONNREFUSED or a missing file. Any other connect error (EAGAIN from
-        // a busy daemon, EACCES) says nothing about staleness and is fatal.
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(CoreError::Io)?;
+            }
+        }
+        // Held until this returns.
+        let _lock = lock_socket(path)?;
+
+        // Single-owner: the lock rules out daemons that take it. The connect
+        // still catches older daemons that do not. Only unlink when nothing is
+        // listening (stale file from crash/reboot): ECONNREFUSED or a missing
+        // file. Any other connect error (EAGAIN from a busy daemon, EACCES)
+        // says nothing about staleness and is fatal.
         if path.exists() {
             match tokio::net::UnixStream::connect(path).await {
-                Ok(_) => {
-                    return Err(CoreError::Ipc(format!(
-                        "daemon already running on {}: refusing to steal live socket",
-                        path.display()
-                    )));
-                }
+                Ok(_) => return Err(already_running(path)),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -285,14 +334,11 @@ impl AgentHooksDaemon {
                 }
             }
         }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(CoreError::Io)?;
-            }
-        }
 
         let listener = UnixListener::bind(path)
             .map_err(|e| CoreError::Ipc(format!("bind {}: {}", path.display(), e)))?;
+        let identity = socket_identity(path);
+        let mut socket_check = tokio::time::interval(SOCKET_CHECK_INTERVAL);
         info!(path = %path.display(), "daemon listening (unix)");
 
         // Owner-only: any local user with access could otherwise subscribe,
@@ -342,6 +388,15 @@ impl AgentHooksDaemon {
                                 error!(error = %e, "accept failed");
                                 tokio::time::sleep(Duration::from_millis(100)).await;
                             }
+                        }
+                    }
+                    // Hooks can no longer reach a daemon whose path is gone or
+                    // rebound, but its subscribers stay connected and hear
+                    // nothing. Exiting makes them reconnect to the live one.
+                    _ = socket_check.tick() => {
+                        if socket_identity(path) != identity {
+                            warn!(path = %path.display(), "socket path no longer leads here, shutting down");
+                            break;
                         }
                     }
                     _ = async {
@@ -399,7 +454,10 @@ impl AgentHooksDaemon {
             }
         }
 
-        let _ = std::fs::remove_file(path);
+        // Another daemon may have bound the path since: only remove our own.
+        if socket_identity(path) == identity {
+            let _ = std::fs::remove_file(path);
+        }
         Ok(())
     }
 
@@ -501,9 +559,9 @@ impl AgentHooksDaemon {
         let decision = match rx {
             Some((rx, hold_for)) => {
                 let pid = hold_prompt_id(&event);
-                let interactive = event.is_interactive();
                 debug!(prompt_id = %pid, "blocking hook waiting for decider verdict");
-                Some(await_verdict(&self.mediator, pid, rx, hold_for, interactive).await)
+                let prompt = event.prompt_request();
+                Some(await_verdict(&self.mediator, pid, rx, hold_for, prompt).await)
             }
             None => None,
         };
@@ -674,11 +732,17 @@ fn prompt_info_from_event(
     }
 }
 
-/// Wait for a decider verdict. Split failure mode: interactive holds
-/// (PermissionRequest, PreToolUse with prompt) fail closed — timeout/orphan
-/// denies, nobody approved. Non-interactive gates (plain PreToolUse, nobody
-/// waiting) fail open — timeout/orphan allows, matching harness contract
-/// where a silent hook lets the action proceed and the native dialog owns it.
+/// Whether the hold is the agent asking the user something. An unanswered
+/// question has nothing to deny, and a deny aborts the run (omp) or tells the
+/// agent the user refused: it goes back to the harness's own dialog instead.
+fn is_question(prompt: Option<&agent_hooks_protocol::PromptRequest>) -> bool {
+    prompt.is_some_and(|p| p.kind == agent_hooks_protocol::PromptKind::Question)
+}
+
+/// Wait for a decider verdict. Split failure mode: permission holds fail
+/// closed — timeout/orphan denies, nobody approved. Questions and
+/// non-interactive gates (plain PreToolUse, nobody waiting) defer, matching
+/// the harness contract where a silent hook leaves the native dialog in charge.
 /// Hold cleanup (pending-entry removal) runs exactly once inside
 /// `wait_for_decision`; a late or duplicate answer afterwards finds no entry
 /// and is ignored (`PromptNotFound`) — never double-resolved, never a panic.
@@ -690,28 +754,29 @@ async fn await_verdict(
     prompt_id: String,
     rx: tokio::sync::oneshot::Receiver<PromptDecision>,
     hold_for: Duration,
-    interactive: bool,
+    prompt: Option<&agent_hooks_protocol::PromptRequest>,
 ) -> PromptDecision {
+    let fail_closed = prompt.is_some() && !is_question(prompt);
     match mediator
         .await_registered(prompt_id.clone(), hold_for, rx)
         .await
     {
         Ok(d) => d,
         Err(CoreError::PromptTimeout(pid)) => {
-            if interactive {
+            if fail_closed {
                 warn!(prompt_id = %pid, "prompt timeout, denying");
                 PromptDecision::deny(Some("timeout".to_string()))
             } else {
-                warn!(prompt_id = %pid, "gate timeout with nobody waiting, deferring to harness");
+                warn!(prompt_id = %pid, "hold timeout, deferring to harness");
                 PromptDecision::defer()
             }
         }
         Err(e) => {
-            if interactive {
+            if fail_closed {
                 warn!(prompt_id = %prompt_id, error = %e, "orphaned hold, denying (fail-closed)");
                 PromptDecision::deny(Some("timeout".to_string()))
             } else {
-                warn!(prompt_id = %prompt_id, error = %e, "orphaned gate hold, deferring to harness");
+                warn!(prompt_id = %prompt_id, error = %e, "orphaned hold, deferring to harness");
                 PromptDecision::defer()
             }
         }
@@ -735,19 +800,24 @@ fn subscriber_notification(event: &AgentEvent) -> JsonRpcNotification {
     JsonRpcNotification::event(subscriber_event(event))
 }
 
-/// Fail-closed orphan resolution: when the last decider goes away
-/// (disconnect or `unsubscribe`), every still-pending hold resolves as deny
-/// with the timeout reason instead of dangling until `PROMPT_TIMEOUT`.
+/// Orphan resolution: when the last decider goes away (disconnect or
+/// `unsubscribe`), every still-pending hold resolves instead of dangling until
+/// `PROMPT_TIMEOUT`: questions defer to the harness's own dialog, everything
+/// else fails closed as deny with the timeout reason.
 /// `PromptMediator::respond` removes the pending entry before sending, so
 /// each hold resolves exactly once: a concurrent or late answer finds no
 /// entry and is ignored — never double-resolved, never a panic.
-async fn deny_orphaned_holds(mediator: &Arc<PromptMediator>) {
+async fn resolve_orphaned_holds(mediator: &Arc<PromptMediator>) {
     if mediator.has_deciders() {
         return;
     }
-    let deny = PromptDecision::deny(Some("timeout".to_string()));
-    for prompt_id in mediator.pending_ids().await {
-        let _ = mediator.respond(&prompt_id, deny.clone()).await;
+    for hold in mediator.pending_prompts().await {
+        let decision = if is_question(hold.prompt.as_ref()) {
+            PromptDecision::defer()
+        } else {
+            PromptDecision::deny(Some("timeout".to_string()))
+        };
+        let _ = mediator.respond(&hold.prompt_id, decision).await;
     }
 }
 
@@ -948,13 +1018,13 @@ async fn handle_unix_connection(
     }
 
     // Connection teardown: drop our decider flag and env request first so a
-    // departing last decider fails its orphaned holds closed (deny with the
-    // timeout reason) instead of leaving them dangling until the hold
-    // timeout, and a departed subscriber stops contributing to the
+    // departing last decider resolves its orphaned holds instead of leaving
+    // them dangling until the hold timeout, and a departed subscriber stops
+    // contributing to the
     // env.requested union. Idempotent — ConnGuard repeats the disconnect on
     // drop.
     mediator.disconnect(conn_id);
-    deny_orphaned_holds(&mediator).await;
+    resolve_orphaned_holds(&mediator).await;
     Ok(())
 }
 
@@ -1230,13 +1300,13 @@ async fn handle_interprocess_connection(
         break;
     }
     // Connection teardown: drop our decider flag and env request first so a
-    // departing last decider fails its orphaned holds closed (deny with the
-    // timeout reason) instead of leaving them dangling until the hold
-    // timeout, and a departed subscriber stops contributing to the
+    // departing last decider resolves its orphaned holds instead of leaving
+    // them dangling until the hold timeout, and a departed subscriber stops
+    // contributing to the
     // env.requested union. Idempotent — ConnGuard repeats the disconnect on
     // drop.
     mediator.disconnect(conn_id);
-    deny_orphaned_holds(&mediator).await;
+    resolve_orphaned_holds(&mediator).await;
     Ok(())
 }
 
@@ -1399,12 +1469,11 @@ async fn handle_hook_line(
 
     let response = if let Some((rx, hold_for)) = rx {
         let prompt_id = hold_prompt_id(&event);
-        let interactive = event.is_interactive();
         info!(prompt_id = %prompt_id, "awaiting decider verdict");
         // Watch the hook connection while holding: if the harness killed the
         // shim, cancel the hold instead of leaving it answerable to nobody.
         let verdict = tokio::select! {
-            d = await_verdict(mediator, prompt_id.clone(), rx, hold_for, interactive) => Some(d),
+            d = await_verdict(mediator, prompt_id.clone(), rx, hold_for, event.prompt_request()) => Some(d),
             _ = peer_gone => None,
         };
         // The select is over, so this connection's receiver is dropped: the
@@ -1629,9 +1698,9 @@ async fn dispatch_rpc_line(
         "unsubscribe" => {
             mediator.set_decide(conn_id, None);
             mediator.clear_env_requested(conn_id);
-            // A departing decider fails its orphaned holds closed instead of
-            // leaving them dangling until the hold timeout.
-            deny_orphaned_holds(mediator).await;
+            // A departing decider's orphaned holds resolve now instead of
+            // dangling until the hold timeout.
+            resolve_orphaned_holds(mediator).await;
             sub.is_subscribed = false;
             sub.rx = None;
             sub.resolved = None;
@@ -1818,5 +1887,110 @@ mod tests {
             Some("internal-receipt"),
             "internal state must retain the receipt for deduplication"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_connection_does_not_let_a_second_daemon_steal_a_locked_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ah.sock");
+        // A dropped listener leaves its file and refuses connections, like a
+        // live macOS daemon with a full backlog; the lock is what says "live".
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let before = socket_identity(&path);
+        let lock = lock_socket(&path).unwrap();
+
+        let err = AgentHooksDaemon::new()
+            .run_on_path(&path)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already running"), "{err}");
+        assert_eq!(socket_identity(&path), before);
+
+        // Owner gone: the leftover file is stale and the next daemon takes over.
+        drop(lock);
+        let next = path.clone();
+        let daemon = tokio::spawn(async move { AgentHooksDaemon::new().run_on_path(&next).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tokio::net::UnixStream::connect(&path).await.is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the next daemon serves the path");
+        daemon.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_whose_socket_was_replaced_exits_and_leaves_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ah.sock");
+        let served = path.clone();
+        let daemon =
+            tokio::spawn(async move { AgentHooksDaemon::new().run_on_path(&served).await });
+        while socket_identity(&path).is_none() {
+            tokio::task::yield_now().await;
+        }
+        // Rename over it so the new file cannot reuse the old inode.
+        let staged = dir.path().join("new.sock");
+        let _replacement = std::os::unix::net::UnixListener::bind(&staged).unwrap();
+        let replacement = socket_identity(&staged);
+        std::fs::rename(&staged, &path).unwrap();
+
+        tokio::time::timeout(SOCKET_CHECK_INTERVAL * 3, daemon)
+            .await
+            .expect("the unreachable daemon exits")
+            .unwrap()
+            .unwrap();
+        assert_eq!(socket_identity(&path), replacement);
+    }
+
+    fn held_prompt(kind: agent_hooks_protocol::PromptKind) -> agent_hooks_protocol::PromptRequest {
+        serde_json::from_value(serde_json::json!({"prompt_id": "p", "kind": kind})).unwrap()
+    }
+
+    async fn unanswered(
+        kind: agent_hooks_protocol::PromptKind,
+        decider_leaves: bool,
+    ) -> PromptDecision {
+        let mediator = PromptMediator::with_shared();
+        let prompt = held_prompt(kind);
+        let rx = mediator
+            .register_with_info(
+                "p".into(),
+                crate::prompt_mediator::PromptMeta {
+                    harness: "omp".into(),
+                    session_id: "s".into(),
+                    key: "k".into(),
+                    question: None,
+                    prompt: Some(prompt.clone()),
+                    created_at: Instant::now(),
+                },
+            )
+            .await;
+        if decider_leaves {
+            resolve_orphaned_holds(&mediator).await;
+        }
+        await_verdict(
+            &mediator,
+            "p".into(),
+            rx,
+            Duration::from_secs(1),
+            Some(&prompt),
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_questions_defer_while_permissions_fail_closed() {
+        use agent_hooks_protocol::PromptKind;
+
+        for decider_leaves in [false, true] {
+            assert!(unanswered(PromptKind::Question, decider_leaves).await.defer);
+            assert!(unanswered(PromptKind::Permission, decider_leaves)
+                .await
+                .is_deny());
+        }
     }
 }

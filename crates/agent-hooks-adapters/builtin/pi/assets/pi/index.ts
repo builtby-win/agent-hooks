@@ -1127,29 +1127,46 @@ export function formReply(questions: readonly AskQuestion[], answers: readonly A
   return lines.length === 1 ? (lines[0] ?? "") : lines.map((line) => `- ${line}`).join("\n");
 }
 
+// A hold lasts at most 300s and a form as long as the user likes. Asking again under the same id
+// joins the hold, and it stays while either asker does, so apps never see its card go and return.
+const FORM_RENEW_MS = 240_000;
+const FORM_OVERLAP_MS = 5_000;
+
 // Offer the open form to a decider until `closed`. Its answer goes in as a user message, which
 // closes omp's form; with no decider the form is left to the terminal.
 async function offerForm(pi: any, questions: readonly AskQuestion[], context: unknown, closed: AbortSignal): Promise<void> {
   await emitChain;
-  while (!closed.aborted) {
-    const askedAt = Date.now();
-    const decision = await query(
-      "PermissionRequest",
-      { tool_name: FORM_TOOL, description: questions[0]?.question, questions },
-      context,
-      ASK_TIMEOUT_MS,
-      crypto.randomUUID(),
-      closed,
-    );
-    if (closed.aborted) return;
+  if (closed.aborted) return;
+  const id = crypto.randomUUID();
+  const askers = new Set<AbortController>();
+  let renewal: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    clearTimeout(renewal);
+    for (const asker of askers) asker.abort();
+    askers.clear();
+  };
+  const ask = async () => {
+    const asker = new AbortController();
+    const earlier = [...askers];
+    askers.add(asker);
+    setTimeout(() => {
+      for (const old of earlier) {
+        askers.delete(old);
+        old.abort();
+      }
+    }, FORM_OVERLAP_MS).unref();
+    renewal = setTimeout(ask, FORM_RENEW_MS);
+    renewal.unref();
+    const payload = { tool_name: FORM_TOOL, description: questions[0]?.question, questions };
+    const decision = await query("PermissionRequest", payload, context, ASK_TIMEOUT_MS, id, asker.signal);
+    // Dropped for a newer asker, or the form is over.
+    if (!askers.has(asker)) return;
+    finish();
     const answers = verdictAnswers(decision, questions);
-    if (answers) {
-      pi.sendUserMessage(formReply(questions, answers));
-      return;
-    }
-    // A hold that ran its full time only lapsed: the form is still open, so offer it again.
-    if (Date.now() - askedAt < ASK_TIMEOUT_MS - 1_000) return;
-  }
+    if (answers) pi.sendUserMessage(formReply(questions, answers));
+  };
+  closed.addEventListener("abort", finish, { once: true });
+  await ask();
 }
 
 function registerAskBridge(pi: any): boolean {

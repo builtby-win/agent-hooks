@@ -97,7 +97,7 @@ function events(c: Call[]): string[] {
 
 // Load a private copy so module state (per-session sets) is isolated and the
 // install-time tokens can be substituted exactly like the Rust stager does.
-async function load(asset: keyof typeof ASSETS, stage?: { bin?: string; socket?: string; sockets?: string[]; ctx?: string; registry?: string }): Promise<any> {
+async function load(asset: keyof typeof ASSETS, stage?: { bin?: string; socket?: string; sockets?: string[]; ctx?: string; registry?: string; formRenewMs?: number }): Promise<any> {
   let src = readFileSync(ASSETS[asset], "utf8");
   if (stage) {
     src = src
@@ -105,6 +105,11 @@ async function load(asset: keyof typeof ASSETS, stage?: { bin?: string; socket?:
       .replace('"__AGENT_HOOKS_SOCKET__"', JSON.stringify(stage.sockets ? JSON.stringify(stage.sockets) : (stage.socket ?? "")))
       .replace('"__AGENT_HOOKS_CONTEXT_CMD__"', JSON.stringify(stage.ctx ?? ""));
     if (stage.registry) src = src.replace('"@oh-my-pi/pi-coding-agent/registry/agent-registry"', JSON.stringify(stage.registry));
+    if (stage.formRenewMs) {
+      src = src
+        .replace("FORM_RENEW_MS = 240_000", `FORM_RENEW_MS = ${stage.formRenewMs}`)
+        .replace("FORM_OVERLAP_MS = 5_000", `FORM_OVERLAP_MS = ${stage.formRenewMs / 2}`);
+    }
   }
   const out = join(dir, `mod-${asset}-${loadSeq++}.ts`);
   writeFileSync(out, src);
@@ -693,7 +698,7 @@ describe("omp asset", () => {
       ],
     });
     const ctx = { sessionManager: manager, agent: { kind: "main", id: "Main" } };
-    const mod = await load("omp", { registry });
+    const mod = await load("omp", { registry, formRenewMs: 600 });
     const { api, on } = fakePi();
     const sent: string[] = [];
     api.sendUserMessage = (text: string) => sent.push(text);
@@ -734,19 +739,26 @@ describe("omp asset", () => {
     dialog(false);
     expect(sent).toHaveLength(2);
 
-    // Answered in the terminal: the hold is given up, and a late verdict is not sent.
+    // Left open past the hold's time: a second asker joins under the same id before the first
+    // one goes. Then it is answered in the terminal: the hold is given up, and a late verdict is
+    // not sent.
     reset(answer(typed, typed));
     writeFileSync(holdFile, "");
     dialog(true);
-    await settle(1);
+    const cancelled = () => (existsSync(cancelLog) ? readFileSync(cancelLog, "utf8").trim().split("\n").length : 0);
+    const renewed = await settle(2);
+    expect(cancelled()).toBe(0);
+    const ids = renewed.map((call) => call.args[call.args.indexOf("--request-id") + 1]);
+    expect(ids[0]).toBe(ids[1]);
+    for (let i = 0; i < 100 && cancelled() < 1; i++) await Bun.sleep(10);
     dialog(false);
-    for (let i = 0; i < 100 && !existsSync(cancelLog); i++) await Bun.sleep(20);
+    for (let i = 0; i < 100 && cancelled() < 2; i++) await Bun.sleep(20);
     rmSync(holdFile, { force: true });
-    expect(readFileSync(cancelLog, "utf8")).toContain("PermissionRequest");
+    expect(cancelled()).toBe(2);
     expect(sent).toHaveLength(2);
     on.get("agent_end")?.({}, ctx);
     expect(listeners.size).toBe(0);
-    expect(events(await settle(2))).toEqual(["PermissionRequest", "Stop"]);
+    expect(events(await settle(3))).toEqual(["PermissionRequest", "PermissionRequest", "Stop"]);
   });
 
   test("a Stop without a reply does not suppress the later Stop that has it", async () => {

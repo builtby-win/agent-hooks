@@ -81,6 +81,39 @@ fn omp_registry_resolves_aliases() {
 }
 
 #[test]
+fn omp_form_after_a_reply_is_a_question_and_its_answers_reach_the_plugin() {
+    use agent_hooks_protocol::{PromptAnswer, PromptDecision, PromptKind};
+
+    let adapter = manifest_adapter();
+    let input = make_input(
+        "PermissionRequest",
+        r#"{"session_id": "ses_omp_1", "tool_name": "yield_to_ask", "description": "Layout",
+            "questions": [{"id": "q1", "question": "Layout", "multi": false, "custom": true, "recommended": 0,
+                           "options": [{"label": "Nest"}, {"label": "Grid"}]}]}"#,
+    );
+    let event = adapter.parse_event(&input).expect("parse form");
+    let AgentLifecycle::PermissionRequest { prompt } = &event.lifecycle else {
+        panic!("expected PermissionRequest, got {:?}", event.lifecycle);
+    };
+    assert_eq!(prompt.kind, PromptKind::Question);
+    assert_eq!(prompt.tool_name.as_deref(), Some("yield_to_ask"));
+    assert_eq!(prompt.questions[0].id, "q1");
+    assert!(prompt.questions[0].custom);
+
+    let decision = PromptDecision {
+        answers: vec![PromptAnswer {
+            question_id: "q1".into(),
+            selected_options: vec!["Grid".into()],
+            custom_input: None,
+        }],
+        ..PromptDecision::allow()
+    };
+    let reply = adapter.format_response(&decision);
+    assert_eq!(reply["decision"], "allow");
+    assert_eq!(reply["answers"][0]["selected_options"][0], "Grid");
+}
+
+#[test]
 fn omp_permission_request_surfaces_tool_input_and_resolution_clears_waiting() {
     let adapter = manifest_adapter();
     let input = make_input(

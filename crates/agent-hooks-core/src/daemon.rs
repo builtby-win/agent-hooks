@@ -617,6 +617,7 @@ async fn open_hold(
                 question,
                 prompt,
                 created_at: Instant::now(),
+                event: Some(Box::new(event.clone())),
             },
         )
         .await;
@@ -800,24 +801,22 @@ fn subscriber_notification(event: &AgentEvent) -> JsonRpcNotification {
     JsonRpcNotification::event(subscriber_event(event))
 }
 
-/// Orphan resolution: when the last decider goes away (disconnect or
-/// `unsubscribe`), every still-pending hold resolves instead of dangling until
-/// `PROMPT_TIMEOUT`: questions defer to the harness's own dialog, everything
-/// else fails closed as deny with the timeout reason.
+/// Orphan resolution: when the last decider that claims a hold goes away
+/// (disconnect or `unsubscribe`), it resolves instead of dangling until
+/// `PROMPT_TIMEOUT`, whoever else is connected: questions defer to the
+/// harness's own dialog, everything else fails closed as deny with the timeout
+/// reason.
 /// `PromptMediator::respond` removes the pending entry before sending, so
 /// each hold resolves exactly once: a concurrent or late answer finds no
 /// entry and is ignored — never double-resolved, never a panic.
 async fn resolve_orphaned_holds(mediator: &Arc<PromptMediator>) {
-    if mediator.has_deciders() {
-        return;
-    }
-    for hold in mediator.pending_prompts().await {
-        let decision = if is_question(hold.prompt.as_ref()) {
+    for (prompt_id, prompt) in mediator.orphaned_holds().await {
+        let decision = if is_question(prompt.as_ref()) {
             PromptDecision::defer()
         } else {
             PromptDecision::deny(Some("timeout".to_string()))
         };
-        let _ = mediator.respond(&hold.prompt_id, decision).await;
+        let _ = mediator.respond(&prompt_id, decision).await;
     }
 }
 
@@ -1966,6 +1965,7 @@ mod tests {
                     question: None,
                     prompt: Some(prompt.clone()),
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;

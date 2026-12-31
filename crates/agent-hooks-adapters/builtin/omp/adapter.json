@@ -428,7 +428,7 @@
             "deny": {"decision": "deny", "reason": "{reason}"}
           },
           "PermissionRequest": {
-            "allow": {"decision": "allow", "reply": "{reply}"},
+            "allow": {"decision": "allow", "reply": "{reply}", "answers": "{answers_structured}"},
             "deny": {"decision": "deny", "reason": "{reason}"}
           }
         },

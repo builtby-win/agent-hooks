@@ -108,6 +108,8 @@ pub struct PromptMeta {
     /// Full question payload for rich UIs (checkboxes, free text).
     pub prompt: Option<agent_hooks_protocol::PromptRequest>,
     pub created_at: Instant,
+    /// What the deciders were asked, to tell whether one still connected would answer it.
+    pub event: Option<Box<AgentEvent>>,
 }
 
 impl PromptMediator {
@@ -188,6 +190,7 @@ impl PromptMediator {
                 question: question.clone(),
                 prompt: None,
                 created_at: Instant::now(),
+                event: None,
             },
         );
         self.key_index
@@ -576,6 +579,27 @@ impl PromptMediator {
         self.deciders.lock().values().any(|s| s.claims(event))
     }
 
+    /// Pending holds that no connected decider would answer. One whose event
+    /// is unknown is anyone's to answer.
+    pub async fn orphaned_holds(
+        &self,
+    ) -> Vec<(String, Option<agent_hooks_protocol::PromptRequest>)> {
+        let pending = self.pending.lock().await;
+        let info = self.info.lock().await;
+        let deciders = self.deciders.lock();
+        pending
+            .keys()
+            .filter_map(|prompt_id| {
+                let meta = info.get(prompt_id);
+                let answerable = match meta.and_then(|m| m.event.as_deref()) {
+                    Some(event) => deciders.values().any(|s| s.claims(event)),
+                    None => !deciders.is_empty(),
+                };
+                (!answerable).then(|| (prompt_id.clone(), meta.and_then(|m| m.prompt.clone())))
+            })
+            .collect()
+    }
+
     /// Whether any connected decider is holding gates at all. Coarse; used
     /// only for status/reporting, never to decide a hold.
     pub fn has_deciders(&self) -> bool {
@@ -796,6 +820,7 @@ mod tests {
             question: None,
             prompt,
             created_at: Instant::now(),
+            event: None,
         }
     }
 
@@ -812,6 +837,7 @@ mod tests {
                     question: Some("Bash rm -rf?".to_string()),
                     prompt: None,
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;
@@ -835,6 +861,7 @@ mod tests {
             question: None,
             prompt: None,
             created_at: Instant::now(),
+            event: None,
         };
 
         // The harness answered its own dialog: the waiter gives up.
@@ -1280,6 +1307,7 @@ mod tests {
                         suggestions: Vec::new(),
                     }),
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;
@@ -1293,6 +1321,7 @@ mod tests {
                     question: Some("Bash".to_string()),
                     prompt: None,
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;
@@ -1306,6 +1335,7 @@ mod tests {
                     question: None,
                     prompt: None,
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;
@@ -1319,6 +1349,7 @@ mod tests {
                     question: None,
                     prompt: None,
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;
@@ -1362,6 +1393,7 @@ mod tests {
                     question: None,
                     prompt: None,
                     created_at: Instant::now(),
+                    event: None,
                 },
             )
             .await;

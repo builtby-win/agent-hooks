@@ -664,6 +664,91 @@ describe("omp asset", () => {
     expect(listeners.size).toBe(0);
   });
 
+  test("the form after a reply is offered with its questions, and the answer goes in as a message", async () => {
+    const listeners = new Set<() => void>();
+    let open = false;
+    const registry = join(dir, "agent-registry-form.ts");
+    writeFileSync(registry, "export const AgentRegistry = { global: () => ({ awaits: globalThis.__awaits }) };\n");
+    (globalThis as any).__awaits = {
+      blockedVia: () => (open ? [] : undefined),
+      onChange: (l: () => void) => (listeners.add(l), () => listeners.delete(l)),
+    };
+    const dialog = (next: boolean) => {
+      open = next;
+      for (const l of listeners) l();
+    };
+    // As omp 19.9.1 journals it.
+    const reply = JSON.stringify({
+      kind: "form",
+      fields: [
+        { name: "layout", legend: "Layout", multi: false, options: [{ value: "nest", label: "Nest", checked: true }, { value: "grid", label: "Grid" }] },
+        { name: "start", legend: "Start building?", multi: false, options: [{ value: "go", label: "Go" }, { value: "hold", label: "Hold" }, { value: "o", label: "Other" }] },
+      ],
+    });
+    const manager = Object.assign(new SessionManager("s-form"), {
+      getBranch: () => [
+        { type: "message", message: { role: "assistant" } },
+        { type: "model_usage", purpose: "yield-to-ask" },
+        { type: "model_usage", purpose: "yield-to-ask:extract", completion: { reply } },
+      ],
+    });
+    const ctx = { sessionManager: manager, agent: { kind: "main", id: "Main" } };
+    const mod = await load("omp", { registry });
+    const { api, on } = fakePi();
+    const sent: string[] = [];
+    api.sendUserMessage = (text: string) => sent.push(text);
+    mod.default(api);
+    await on.get("before_agent_start")?.({ prompt: "go" }, ctx);
+    on.get("turn_start")?.({}, ctx);
+    on.get("turn_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "Go?" }] } }, ctx);
+    await settle(3);
+
+    const answer = (a: object, b: object) => ({ decision: "allow", reply: "allow", answers: [{ question_id: "q1", ...a }, { question_id: "q2", ...b }] });
+    reset(answer({ selected_options: ["Nest"] }, { selected_options: [], custom_input: "after lunch" }));
+    dialog(true);
+    const c = await settle(1);
+    expect(events(c)).toEqual(["PermissionRequest"]);
+    expect(c[0]?.input).toMatchObject({
+      session_id: "s-form",
+      tool_name: "yield_to_ask",
+      questions: [
+        { id: "q1", question: "Layout", options: [{ label: "Nest" }, { label: "Grid" }], recommended: 0 },
+        { id: "q2", question: "Start building?", options: [{ label: "Go" }, { label: "Hold" }] },
+      ],
+    });
+    expect(sent).toEqual(["- Layout → Nest\n- Start building? → after lunch"]);
+    dialog(false);
+
+    // A reply written instead of filling the form in.
+    const typed = { selected_options: [], custom_input: "neither, explain first" };
+    reset(answer(typed, typed));
+    dialog(true);
+    await settle(1);
+    expect(sent[1]).toBe("neither, explain first");
+    dialog(false);
+
+    // Nobody to decide: the terminal keeps the form.
+    reset({ decision: "allow" });
+    dialog(true);
+    await settle(1);
+    dialog(false);
+    expect(sent).toHaveLength(2);
+
+    // Answered in the terminal: the hold is given up, and a late verdict is not sent.
+    reset(answer(typed, typed));
+    writeFileSync(holdFile, "");
+    dialog(true);
+    await settle(1);
+    dialog(false);
+    for (let i = 0; i < 100 && !existsSync(cancelLog); i++) await Bun.sleep(20);
+    rmSync(holdFile, { force: true });
+    expect(readFileSync(cancelLog, "utf8")).toContain("PermissionRequest");
+    expect(sent).toHaveLength(2);
+    on.get("agent_end")?.({}, ctx);
+    expect(listeners.size).toBe(0);
+    expect(events(await settle(2))).toEqual(["PermissionRequest", "Stop"]);
+  });
+
   test("a Stop without a reply does not suppress the later Stop that has it", async () => {
     reset();
     const mod = await load("omp");

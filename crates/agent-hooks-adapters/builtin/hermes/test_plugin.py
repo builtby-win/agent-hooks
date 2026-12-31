@@ -207,6 +207,18 @@ class HermesPluginTest(unittest.TestCase):
         self.assertEqual(calls[0][1]["tool_input"], {"command": "rm -rf /"})
         self.assertEqual(calls[1][1]["completed"], True)
 
+    def test_human_input_waits_except_approvals(self):
+        fake = FakeBinary()
+        mod = load({"__AGENT_HOOKS_BIN__": fake.path})
+        ask = mod._human_input_observer("on_human_input_request")
+        ask(kind="approval", session_id="h1", prompt="rm -rf /")
+        ask(kind="sudo", session_id="", prompt="apt install x")
+        ask(kind="sudo", session_id="h1", prompt="apt install x")
+        calls = fake.calls(1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["notification_type"], "question")
+        self.assertEqual(calls[0][1]["message"], "apt install x")
+
     def test_disabled_never_spawns(self):
         fake = FakeBinary()
         mod = load({"__AGENT_HOOKS_BIN__": fake.path})

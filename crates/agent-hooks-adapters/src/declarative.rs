@@ -1551,6 +1551,9 @@ fn notification_type_from_payload(payload: &serde_json::Value) -> Option<String>
         let t = t.to_ascii_lowercase();
         if t.contains("permission") {
             Some("permission")
+        } else if t == "elicitation_complete" || t == "elicitation_response" {
+            // Claude Code: the MCP form was answered, so the turn goes on.
+            None
         } else if t.contains("question") || t.contains("elicitation") || t.contains("wait") {
             Some("question")
         } else if ["completion", "complete", "idle", "finished", "done"]

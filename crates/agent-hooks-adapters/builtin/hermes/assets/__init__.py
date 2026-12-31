@@ -217,6 +217,9 @@ def build_payload(event, kwargs):
         payload["request_id"] = kwargs.get("tool_call_id") or kwargs.get("pattern_key")
         if not payload.get("session_id") and kwargs.get("session_key"):
             payload["session_id"] = kwargs.get("session_key")
+    if event == "on_human_input_request":
+        payload["notification_type"] = "question"
+        payload["message"] = kwargs.get("prompt") or "Waiting for your answer."
     return payload
 
 
@@ -276,6 +279,18 @@ def _observer(event):
     return hook
 
 
+def _human_input_observer(event):
+    """Sudo passwords, clarify questions and MCP forms. Approvals report themselves with a
+    prompt (pre_approval_request), and a wait outside any session belongs to no row."""
+
+    def hook(**kwargs):
+        if kwargs.get("kind") != "approval" and kwargs.get("session_id"):
+            _emit(event, kwargs)
+
+    hook.__name__ = event
+    return hook
+
+
 OBSERVED = (
     "on_session_start",
     "pre_llm_call",
@@ -298,5 +313,10 @@ def register(ctx):
     for event in OBSERVED:
         try:
             ctx.register_hook(event, _observer(event))
+        except Exception:
+            pass
+    for event in ("on_human_input_request", "on_human_input_resolved"):
+        try:
+            ctx.register_hook(event, _human_input_observer(event))
         except Exception:
             pass

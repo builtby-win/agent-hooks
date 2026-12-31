@@ -9,6 +9,7 @@ use std::process::Command;
 fn run(binary: &Path, home: &Path, args: &[&str]) {
     let out = Command::new(binary)
         .args(args)
+        .current_dir(home)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env_remove("AGENT_HOOKS_SOCKET")
@@ -43,6 +44,7 @@ fn reinstall_replaces_and_uninstall_removes_rows_of_a_renamed_binary() {
                 "claude",
                 "--binary-path",
                 binary_arg,
+                "--replace-sockets",
                 "--socket",
                 socket,
             ],

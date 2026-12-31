@@ -271,7 +271,7 @@ agent-hooks answer [--socket PATH] [--auto [FILTER] | --line]
 agent-hooks daemon [--socket PATH] [--log-level info] [--history [--history-dir DIR]]
 agent-hooks dev [--harness all] [--socket PATH] [--no-install] [--log-level info]
 agent-hooks install --harness <id|all> [--binary-path PATH] [--socket PATH]
-              [--adapter-version VERSION]
+              [--replace-sockets] [--adapter-version VERSION]
 agent-hooks uninstall --harness <id|all>
 agent-hooks status [--socket PATH] [--json]
 agent-hooks list-adapters [--json]
@@ -286,6 +286,7 @@ Notes that bite:
 - `hook` reads the payload from **stdin first**, trailing argv second. If the first positional arg looks like JSON (`{...`), it is treated as the payload and the harness is sniffed via registry detection (Codex quirk) unless `--harness` overrides. `--event` is the **host** event name (`PreToolUse`, `stop`, `beforeSubmitPrompt` — case varies per harness, see the adapter's `events` map).
 - `install`/`uninstall` accept a canonical ID, any alias, or a lenient substring (`--harness codex` matches `openai-codex`), plus `all`. Unknown names error with the known-ID list. Reinstalls are idempotent (`dedupe: command_subset` — an entry with the same command is not duplicated). Uninstall removes only agent-hooks entries/assets it recognizes; user hooks are untouched.
 - `--binary-path` / `--socket` bake non-default locations into installed hook commands (dev daemons, custom sockets). Otherwise the installer embeds the running binary's path and the default socket.
+- Reinstalling with another `--socket` adds it: sockets from earlier installs stay embedded, so hosts sharing a config (a release and a dev build) all keep receiving events, and Codex does not ask to approve the hooks again on every switch. Pass `--replace-sockets` to embed only the sockets given.
 - `--adapter-version` pins a manifest version (all builtins ship `v1` today). Omit it to use `default_version`.
 - `adapter add` installs an external manifest (file path, git URL, or https tarball) into the user tier with a `.meta.json` provenance sidecar. `adapter list` shows builtin + user + project tiers and their source paths.
 

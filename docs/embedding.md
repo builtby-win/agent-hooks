@@ -53,7 +53,7 @@ Flags: `--min-version X.Y.Z`, `--json`, `--harness <id|all>`, `--no-hooks`. Env:
 
 1. Pick the asset for the machine: `agent-hooks-<triple>.tar.gz` (`.zip` on Windows) from `https://github.com/builtby-win/agent-hooks/releases/latest/download/` (or `/download/<tag>/`). Triples: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl` (static; runs on glibc and musl), `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc`.
 2. Download the sibling `.sha256` and verify before running anything. Extract `agent-hooks-<triple>/agent-hooks[.exe]`.
-3. Run it: `agent-hooks self-install --json [--harness <id|all>] [--min-version X.Y.Z] [--no-hooks] [--socket PATH]`.
+3. Run it: `agent-hooks self-install --json [--harness <id|all>] [--min-version X.Y.Z] [--no-hooks] [--socket PATH] [--replace-sockets]`. Sockets that earlier installs embedded are kept unless you pass `--replace-sockets`.
 4. Parse the **last stdout line** as JSON (the hook installer prints human text above it):
 
    ```json

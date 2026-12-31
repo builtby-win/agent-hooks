@@ -36,6 +36,7 @@ pub async fn run(args: DevArgs) -> anyhow::Result<()> {
             harness: args.harness.clone(),
             binary_path: Some(binary),
             socket: vec![socket.clone()],
+            replace_sockets: false,
             context_cmd: None,
             origin: None,
             adapter_version: None,

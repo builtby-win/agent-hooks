@@ -399,9 +399,13 @@ pub struct InstallArgs {
     pub binary_path: Option<PathBuf>,
 
     /// Socket path to embed in installed hook commands. Repeatable: the hooks
-    /// deliver to every socket given (plugin assets use the first).
+    /// deliver to every socket given, plus any an earlier install embedded.
     #[arg(long, value_name = "PATH")]
     pub socket: Vec<PathBuf>,
+
+    /// Drop sockets embedded by earlier installs instead of keeping them
+    #[arg(long)]
+    pub replace_sockets: bool,
 
     /// Context command to embed in installed hook commands and plugin
     /// assets (see `hook --context-cmd`)
@@ -429,9 +433,14 @@ pub struct SelfInstallArgs {
     #[arg(long, value_name = "VERSION")]
     pub min_version: Option<String>,
 
-    /// Socket path to embed in installed hook commands (repeatable)
+    /// Socket path to embed in installed hook commands (repeatable; sockets
+    /// an earlier install embedded are kept)
     #[arg(long, value_name = "PATH")]
     pub socket: Vec<PathBuf>,
+
+    /// Drop sockets embedded by earlier installs instead of keeping them
+    #[arg(long)]
+    pub replace_sockets: bool,
 
     /// Only place the binary; do not touch harness configs
     #[arg(long)]

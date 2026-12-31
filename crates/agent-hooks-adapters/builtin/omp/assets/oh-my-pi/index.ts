@@ -19,6 +19,7 @@
 //   before_agent_start       -> UserPromptSubmit (awaited; may inject context)
 //   turn_start               -> TurnStart (busy signal, asserts Running)
 //   turn_end                 -> TurnEnd (busy signal, stays Running)
+//   (form after a reply)     -> PermissionRequest with its questions (see offerForm)
 //   (any other open dialog)  -> Notification "question" (see watchUserWaits)
 //   tool_call                -> PreToolUse
 //   tool_result              -> PostToolUse (+ plan_approval_requested)
@@ -564,6 +565,7 @@ function query(
   context: unknown,
   timeoutMs: number = GATE_TIMEOUT_MS,
   requestId?: string,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const { promise, resolve } = Promise.withResolvers<unknown>();
   if (hooksDisabled()) {
@@ -588,6 +590,8 @@ function query(
     }
     resolve({ decision: "allow" });
   }, timeoutMs);
+  // The daemon drops a hold once the hook that asked for it is gone.
+  signal?.addEventListener("abort", () => child.kill(), { once: true });
   child.on("error", () => {
     clearTimeout(timer);
     resolve({ decision: "allow" });
@@ -1036,6 +1040,121 @@ function watchUserWaits(agent: string, onWait: (waiting: boolean) => void): (() 
   });
 }
 
+// Tool name of the prompt a yield-to-ask form is offered as. A decider can claim it for every
+// session: omp keeps its own form open meanwhile, so the hold never keeps the user from answering.
+const FORM_TOOL = "yield_to_ask";
+const FORM_USAGE_PURPOSE = "yield-to-ask:extract";
+// omp shows no more than these, and drops a model's own "Other" since its form has one.
+const FORM_MAX = { fields: 6, choices: 6, checks: 8, cards: 5 } as const;
+const OTHER_OPTION = /^other(?:\s*\(.*\))?$/i;
+
+function formText(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+// The questions of the form omp made of a reply, from the JSON its model wrote.
+export function parseYieldForm(reply: unknown): AskQuestion[] | undefined {
+  if (typeof reply !== "string") return undefined;
+  let form: Fields;
+  try {
+    form = fields(JSON.parse(reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1)));
+  } catch {
+    return undefined;
+  }
+  const questions: AskQuestion[] = [];
+  if (form.kind === "booldeck" && Array.isArray(form.cards)) {
+    const options = [{ label: formText(form.yes) || "Yes" }, { label: formText(form.no) || "No" }];
+    for (const card of form.cards.slice(0, FORM_MAX.cards)) {
+      const question = formText(fields(card).text);
+      if (question) questions.push({ id: `q${questions.length + 1}`, question, options, custom: true });
+    }
+  } else if (form.kind === "form" && Array.isArray(form.fields)) {
+    for (const entry of form.fields.slice(0, FORM_MAX.fields)) {
+      const field = fields(entry);
+      const question = formText(field.legend);
+      if (!question || !Array.isArray(field.options)) continue;
+      const multi = field.multi === true;
+      const options: AskOption[] = [];
+      let recommended: number | undefined;
+      for (const raw of field.options) {
+        const option = fields(raw);
+        const label = formText(option.label);
+        if (!label || OTHER_OPTION.test(label) || options.some((o) => o.label === label)) continue;
+        if (option.checked === true) recommended ??= options.length;
+        options.push({ label });
+        if (options.length === (multi ? FORM_MAX.checks : FORM_MAX.choices)) break;
+      }
+      if (options.length < (multi ? 1 : 2)) continue;
+      questions.push({
+        id: `q${questions.length + 1}`,
+        question,
+        options,
+        multi,
+        custom: true,
+        ...(recommended === undefined ? {} : { recommended }),
+      });
+    }
+  }
+  return questions.length > 0 ? questions : undefined;
+}
+
+// omp journals the form right after the reply it was made from.
+function openYieldForm(context: unknown): AskQuestion[] | undefined {
+  const manager = fields(context).sessionManager;
+  let entries: unknown;
+  try {
+    entries = (manager as { getBranch?: () => unknown } | undefined)?.getBranch?.();
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(entries)) return undefined;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = fields(entries[i]);
+    if (entry.type === "message") return undefined;
+    if (entry.type === "model_usage" && entry.purpose === FORM_USAGE_PURPOSE) {
+      return parseYieldForm(fields(entry.completion).reply);
+    }
+  }
+  return undefined;
+}
+
+// The message omp's own form would send. Text typed for every question alike is a reply written
+// instead of filling the form in, and goes out as it is.
+export function formReply(questions: readonly AskQuestion[], answers: readonly AskAnswer[]): string {
+  const typed = answers[0]?.customInput;
+  if (typed && answers.every((a) => a.selectedOptions.length === 0 && a.customInput === typed)) return typed;
+  const lines = answers.map((answer, i) => {
+    const picked = [...answer.selectedOptions, ...(answer.customInput ? [answer.customInput] : [])];
+    return `${questions[i]?.question} → ${picked.join(", ")}`;
+  });
+  return lines.length === 1 ? (lines[0] ?? "") : lines.map((line) => `- ${line}`).join("\n");
+}
+
+// Offer the open form to a decider until `closed`. Its answer goes in as a user message, which
+// closes omp's form; with no decider the form is left to the terminal.
+async function offerForm(pi: any, questions: readonly AskQuestion[], context: unknown, closed: AbortSignal): Promise<void> {
+  await emitChain;
+  while (!closed.aborted) {
+    const askedAt = Date.now();
+    const decision = await query(
+      "PermissionRequest",
+      { tool_name: FORM_TOOL, description: questions[0]?.question, questions },
+      context,
+      ASK_TIMEOUT_MS,
+      crypto.randomUUID(),
+      closed,
+    );
+    if (closed.aborted) return;
+    const answers = verdictAnswers(decision, questions);
+    if (answers) {
+      pi.sendUserMessage(formReply(questions, answers));
+      return;
+    }
+    // A hold that ran its full time only lapsed: the form is still open, so offer it again.
+    if (Date.now() - askedAt < ASK_TIMEOUT_MS - 1_000) return;
+  }
+}
+
 function registerAskBridge(pi: any): boolean {
   if (!canRegisterAskBridge(pi)) return false;
   const z: any = pi.zod.z;
@@ -1128,6 +1247,7 @@ export default function agentHooks(pi: any): void {
   // Agents with a run open, each watched from its first turn to the run's end.
   // A dialog outside a run is one the user opened, not a question to them.
   const runs = new Map<string, { inTurn: boolean; stop: () => void }>();
+  const canReply = typeof pi.sendUserMessage === "function";
   const endRun = (context: unknown) => {
     const agent = fields(fields(context).agent).id;
     if (typeof agent !== "string") return;
@@ -1143,13 +1263,27 @@ export default function agentHooks(pi: any): void {
       return;
     }
     const run = { inTurn, stop: () => {} };
+    let form: AbortController | undefined;
     const stop = watchUserWaits(agent, (waiting) => {
-      if (waiting) emit("Notification", { notification_type: "question", message: "Waiting for your answer." }, context);
+      form?.abort();
+      form = undefined;
+      if (waiting) {
+        const questions = run.inTurn || !canReply ? undefined : openYieldForm(context);
+        if (questions) {
+          form = new AbortController();
+          void offerForm(pi, questions, context, form.signal);
+        } else {
+          emit("Notification", { notification_type: "question", message: "Waiting for your answer." }, context);
+        }
+      }
       // Between turns the answer starts the next turn or ends the run, and that event says which.
       else if (run.inTurn) emit("TurnStart", {}, context);
     });
     if (!stop) return;
-    run.stop = stop;
+    run.stop = () => {
+      form?.abort();
+      stop();
+    };
     runs.set(agent, run);
   };
   for (const [nativeEvent, agentEvent] of Object.entries(EVENT_MAP)) {

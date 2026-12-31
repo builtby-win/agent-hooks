@@ -149,6 +149,28 @@ async fn client_that_left_mid_hold_cancels_it() {
 }
 
 #[tokio::test]
+async fn a_hold_ends_with_its_decider_even_if_another_stays_for_other_prompts() {
+    use agent_hooks_protocol::DecideScope;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("d.sock");
+    let (client, mut events) = daemon_with_decider(&socket).await;
+    let mut forms = Box::pin(client.subscribe_decider_for(DecideScope {
+        tools: vec!["yield_to_ask".into()],
+        interactive_only: true,
+        ..Default::default()
+    }));
+    let bystander = tokio::spawn(async move { while forms.next().await.is_some() {} });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let hook = send_gate(&socket, "orphan-1").await;
+    held_prompt_id(&mut events).await;
+    drop(events);
+    assert_eq!(read_decision(hook).await, "deny");
+    bystander.abort();
+}
+
+#[tokio::test]
 async fn rejected_subscription_ends_the_stream_without_retrying() {
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("d.sock");

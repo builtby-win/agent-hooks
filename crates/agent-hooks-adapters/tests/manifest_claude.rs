@@ -529,6 +529,7 @@ fn claude_notification_permission_and_elicitation_wait() {
     for (raw, canonical) in [
         ("permission_prompt", "permission"),
         ("elicitation_dialog", "question"),
+        ("elicitation_url_dialog", "question"),
     ] {
         let event = adapter
             .parse_event(&make_input("Notification", &claude_notification(raw)))
@@ -571,17 +572,21 @@ fn claude_notification_idle_and_unknown_types() {
         ))
         .unwrap();
     assert_eq!(idle.status, NormalizedStatus::Idle);
-    let auth = adapter
-        .parse_event(&make_input(
-            "Notification",
-            &claude_notification("auth_success"),
-        ))
-        .unwrap();
-    assert!(matches!(
-        &auth.lifecycle,
-        AgentLifecycle::Notification { notification_type: Some(t), .. } if t == "auth_success"
-    ));
-    assert_eq!(auth.status, NormalizedStatus::Running);
+    // An answered MCP form is no longer a question.
+    for raw in [
+        "auth_success",
+        "elicitation_complete",
+        "elicitation_response",
+    ] {
+        let event = adapter
+            .parse_event(&make_input("Notification", &claude_notification(raw)))
+            .unwrap();
+        assert!(matches!(
+            &event.lifecycle,
+            AgentLifecycle::Notification { notification_type: Some(t), .. } if t == raw
+        ));
+        assert_eq!(event.status, NormalizedStatus::Running, "{raw}");
+    }
 }
 
 // Legacy decide_status saw only "posttooluse" (cheap CLI summary) → busy.

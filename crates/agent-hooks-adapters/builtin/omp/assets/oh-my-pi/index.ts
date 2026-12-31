@@ -19,7 +19,7 @@
 //   before_agent_start       -> UserPromptSubmit (awaited; may inject context)
 //   turn_start               -> TurnStart (busy signal, asserts Running)
 //   turn_end                 -> TurnEnd (busy signal, stays Running)
-//   (dialog after turn_end)  -> Notification "question" (see watchUserWait)
+//   (any other open dialog)  -> Notification "question" (see watchUserWaits)
 //   tool_call                -> PreToolUse
 //   tool_result              -> PostToolUse (+ plan_approval_requested)
 //   tool_approval_requested  -> PermissionRequest
@@ -991,11 +991,12 @@ async function runNativeAskFallback(
   return buildAskResult(questions, answers);
 }
 
-// ---- Questions the harness asks between turns ----
+// ---- Dialogs no extension event reports ----
 // omp turns a reply that ends in a question into a form ("yield to ask") after
-// turn_end and holds agent_end until it is answered. No extension event says
-// so, but the agent registry records every agent whose dialog waits on the
-// user, under this id.
+// turn_end and holds agent_end until it is answered; MCP servers and other
+// extensions open forms in the middle of a turn. No event says so, but the
+// agent registry records every agent whose dialog waits on the user, under
+// this id.
 const USER_AWAIT_ID = "@user";
 
 type AgentAwaits = {
@@ -1016,17 +1017,23 @@ if (AGENT_REGISTRY_MODULE) {
   );
 }
 
-// Calls `onWait` once, when `agent` itself (not one it waits for) has a dialog
-// open. Returns the function that stops watching.
-function watchUserWait(agent: unknown, onWait: () => void): () => void {
+// Tool calls whose own prompt event already reports their dialog (ask, tool
+// approvals), so it is not reported a second time without its answers.
+const reportedDialogs = new Set<string>();
+
+// Calls `onWait` each time `agent` itself (not one it waits for) starts and
+// stops waiting on a dialog nothing else reports, until the returned function
+// runs. Undefined when the harness cannot tell.
+function watchUserWaits(agent: string, onWait: (waiting: boolean) => void): (() => void) | undefined {
   const awaits = agentAwaits;
-  if (!awaits || typeof agent !== "string") return () => {};
-  const stop = awaits.onChange(() => {
-    if (awaits.blockedVia(agent, USER_AWAIT_ID, 0)?.length !== 0) return;
-    stop();
-    onWait();
+  if (!awaits) return undefined;
+  let waiting = false;
+  return awaits.onChange(() => {
+    const open = awaits.blockedVia(agent, USER_AWAIT_ID, 0)?.length === 0;
+    if (open === waiting || (open && reportedDialogs.size > 0)) return;
+    waiting = open;
+    onWait(open);
   });
-  return stop;
 }
 
 function registerAskBridge(pi: any): boolean {
@@ -1081,23 +1088,28 @@ function registerAskBridge(pi: any): boolean {
         // typed answer. Normalized once, before both the daemon query and verdictAnswers.
         const questions: readonly AskQuestion[] = (params?.questions ?? []).map((q) => ({ ...q, custom: true }));
         if (signal?.aborted) return cancelAsk(ctx, "Ask input was cancelled");
-        let decision: unknown;
+        reportedDialogs.add(toolCallId);
         try {
-          decision = await query(
-            "PreToolUse",
-            { tool_name: "ask", toolName: "ask", tool_input: { questions }, input: { questions }, toolCallId },
-            ctx,
-            ASK_TIMEOUT_MS,
-          );
-        } catch {
-          decision = undefined;
+          let decision: unknown;
+          try {
+            decision = await query(
+              "PreToolUse",
+              { tool_name: "ask", toolName: "ask", tool_input: { questions }, input: { questions }, toolCallId },
+              ctx,
+              ASK_TIMEOUT_MS,
+            );
+          } catch {
+            decision = undefined;
+          }
+          if (signal?.aborted) return cancelAsk(ctx, "Ask input was cancelled");
+          const parsed = verdictAnswers(decision, questions);
+          if (parsed) return buildAskResult(questions, parsed);
+          const reason = denyReason(decision);
+          if (reason) return cancelAsk(ctx, reason);
+          return await runNativeAskFallback(questions, signal, ctx);
+        } finally {
+          reportedDialogs.delete(toolCallId);
         }
-        if (signal?.aborted) return cancelAsk(ctx, "Ask input was cancelled");
-        const parsed = verdictAnswers(decision, questions);
-        if (parsed) return buildAskResult(questions, parsed);
-        const reason = denyReason(decision);
-        if (reason) return cancelAsk(ctx, reason);
-        return runNativeAskFallback(questions, signal, ctx);
       },
     });
   } catch {
@@ -1113,9 +1125,33 @@ export default function agentHooks(pi: any): void {
   } catch {
     hasAskBridge = false;
   }
-  // Runs from a turn's end to the next turn or the run's end. Dialogs inside a
-  // turn (ask, approvals) report themselves with a prompt that can be answered.
-  let stopWatchingUserWait = () => {};
+  // Agents with a run open, each watched from its first turn to the run's end.
+  // A dialog outside a run is one the user opened, not a question to them.
+  const runs = new Map<string, { inTurn: boolean; stop: () => void }>();
+  const endRun = (context: unknown) => {
+    const agent = fields(fields(context).agent).id;
+    if (typeof agent !== "string") return;
+    runs.get(agent)?.stop();
+    runs.delete(agent);
+  };
+  const markTurn = (context: unknown, inTurn: boolean) => {
+    const agent = fields(fields(context).agent).id;
+    if (typeof agent !== "string") return;
+    const open = runs.get(agent);
+    if (open) {
+      open.inTurn = inTurn;
+      return;
+    }
+    const run = { inTurn, stop: () => {} };
+    const stop = watchUserWaits(agent, (waiting) => {
+      if (waiting) emit("Notification", { notification_type: "question", message: "Waiting for your answer." }, context);
+      // Between turns the answer starts the next turn or ends the run, and that event says which.
+      else if (run.inTurn) emit("TurnStart", {}, context);
+    });
+    if (!stop) return;
+    run.stop = stop;
+    runs.set(agent, run);
+  };
   for (const [nativeEvent, agentEvent] of Object.entries(EVENT_MAP)) {
     try {
       pi.on(nativeEvent, (payload: any, context: any) => {
@@ -1123,7 +1159,7 @@ export default function agentHooks(pi: any): void {
         const p = payload ?? {};
         const key = sessionKey(p, context);
         if (nativeEvent === "turn_start") stopEmitted.delete(key);
-        if (nativeEvent !== "tool_result") stopWatchingUserWait();
+        if (nativeEvent === "session_shutdown") endRun(context);
         // The turn's printed reply is captured here, while the run is still
         // Running: a run that never settles (background jobs, willContinue
         // hops) still leaves its assistant text in history via TurnEnd. The
@@ -1152,11 +1188,7 @@ export default function agentHooks(pi: any): void {
         if (planApprovalPending.has(key) && (nativeEvent === "turn_start" || nativeEvent === "turn_end")) return;
         if (turnReply) emit(agentEvent, { ...p, last_assistant_message: turnReply.text, message_id: turnReply.id }, context);
         else emit(agentEvent, p, context);
-        if (nativeEvent === "turn_end") {
-          stopWatchingUserWait = watchUserWait(fields(fields(context).agent).id, () =>
-            emit("Notification", { notification_type: "question", message: "Waiting for your answer." }, context),
-          );
-        }
+        if (nativeEvent === "turn_start" || nativeEvent === "turn_end") markTurn(context, nativeEvent === "turn_start");
         // A plan awaiting approval parks the session on the user: surface it
         // as a question-type notification (WaitingForInput).
         if (nativeEvent === "tool_result" && isPlanApprovalResult(p)) {
@@ -1216,7 +1248,7 @@ export default function agentHooks(pi: any): void {
     try {
       pi.on(nativeEvent, (payload: any, context: any) => {
         const p = payload ?? {};
-        stopWatchingUserWait();
+        endRun(context);
         if (!isTerminalAgentEnd(p)) return;
         const key = sessionKey(p, context);
         if (planApprovalPending.has(key)) return;
@@ -1255,7 +1287,9 @@ export default function agentHooks(pi: any): void {
       const p = payload ?? {};
       emit("ToolApprovalResolved", p, context);
       const toolCallId = fields(p).toolCallId;
-      if (typeof toolCallId === "string") settleApprovalHold(toolCallId, fields(p).approved === true, fields(p).reason);
+      if (typeof toolCallId !== "string") return;
+      reportedDialogs.delete(toolCallId);
+      settleApprovalHold(toolCallId, fields(p).approved === true, fields(p).reason);
     });
   } catch {
     // Older harness without tool_approval_resolved — holds time out on their own.
@@ -1280,6 +1314,7 @@ export default function agentHooks(pi: any): void {
         // reads `tool_input` for the prompt's command / file path.
         const approvalId = nativeEvent === "tool_approval_requested" ? fields(p).toolCallId : undefined;
         const holdId = typeof approvalId === "string" && approvalId ? approvalId : undefined;
+        if (holdId) reportedDialogs.add(holdId);
         const forwarded =
           nativeEvent === "tool_approval_requested" && fields(p).tool_input === undefined && fields(p).input !== undefined
             ? { ...fields(p), tool_input: fields(p).input }

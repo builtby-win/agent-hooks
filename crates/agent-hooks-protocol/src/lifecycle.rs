@@ -160,7 +160,9 @@ pub enum AgentLifecycle {
 
 /// Tool names that mean the agent is blocked on the user. Real hooks spell
 /// these inconsistently (`RequestUserInputAsync`, `request_user_input`,
-/// `AskUserQuestion`), so matching collapses to a lowercase alphanumeric key.
+/// `AskUserQuestion`), so matching collapses to a lowercase alphanumeric key,
+/// and the ask families match by prefix: Droid's `AskUser`, Auggie's
+/// `ask-user`, Amp's `ask_user_choice`. `clarify` is Hermes's ask tool.
 /// Port of B2V legacy lifecycle.rs `tool_blocks_on_user`.
 pub fn tool_blocks_on_user(name: &str) -> bool {
     let key: String = name
@@ -169,15 +171,13 @@ pub fn tool_blocks_on_user(name: &str) -> bool {
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    matches!(
-        key.as_str(),
-        "requestuserinput"
-            | "requestuserinputasync"
-            | "askquestion"
-            | "askuserquestion"
-            | "permissionrequest"
-            | "permission"
-    )
+    ["requestuserinput", "askuser", "askquestion"]
+        .iter()
+        .any(|family| key.starts_with(family))
+        || matches!(
+            key.as_str(),
+            "clarify" | "permissionrequest" | "permission"
+        )
 }
 
 impl AgentLifecycle {
@@ -309,6 +309,10 @@ mod tests {
             "RequestUserInputAsync",
             "AskUserQuestion",
             "ask_question",
+            "AskUser",
+            "ask-user",
+            "ask_user_choice",
+            "clarify",
         ] {
             let pre = AgentLifecycle::PreToolUse {
                 tool_name: name.into(),

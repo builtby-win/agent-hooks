@@ -610,7 +610,7 @@ describe("omp asset", () => {
     expect(stops.map((c) => c.input.last_assistant_message)).toEqual(["one", "two"]);
   });
 
-  test("a dialog opened after the turn ended waits on the user, once; dialogs inside a turn do not", async () => {
+  test("a dialog no event reports waits on the user; approvals and dialogs outside a run do not", async () => {
     reset();
     const listeners = new Set<() => void>();
     let via: string[] | undefined;
@@ -630,9 +630,22 @@ describe("omp asset", () => {
     const ctx = { sessionManager: new SessionManager("s-yield"), agent: { kind: "main", id: "Main" } };
     await on.get("before_agent_start")?.({ prompt: "go" }, ctx);
     reset();
+    // An MCP form in the middle of a turn: waiting, then back to work.
     on.get("turn_start")?.({}, ctx);
     hold([]);
     hold(undefined);
+    let c = await settle(3);
+    expect(events(c)).toEqual(["TurnStart", "Notification", "TurnStart"]);
+    expect(c[1]?.input).toMatchObject({ session_id: "s-yield", notification_type: "question" });
+    // An approval already reported its dialog as a prompt.
+    reset();
+    await on.get("tool_approval_requested")?.({ toolCallId: "t1", toolName: "bash", input: {} }, ctx);
+    hold([]);
+    hold(undefined);
+    on.get("tool_approval_resolved")?.({ toolCallId: "t1", approved: true }, ctx);
+    expect(events(await settle(2))).toEqual(["PermissionRequest", "ToolApprovalResolved"]);
+    // omp's own form after the reply; the next turn says it was answered.
+    reset();
     on.get("turn_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "Apply it?" }] } }, ctx);
     // Blocked through a subagent whose dialog is open: that one's own row says so.
     hold(["Child"]);
@@ -641,13 +654,14 @@ describe("omp asset", () => {
     hold(undefined);
     on.get("agent_end")?.({ willContinue: true }, ctx);
     on.get("turn_start")?.({}, ctx);
-    const c = await settle(4);
-    expect(events(c)).toEqual(["TurnStart", "TurnEnd", "Notification", "TurnStart"]);
-    expect(c[2]?.input).toMatchObject({ session_id: "s-yield", notification_type: "question" });
-    on.get("turn_end")?.({}, ctx);
+    expect(events(await settle(4))).toEqual(["TurnEnd", "Notification", "TurnStart"]);
+    // The run is over: a dialog now is one the user opened.
+    reset();
     on.get("agent_end")?.({}, ctx);
+    hold([]);
+    hold(undefined);
+    expect(events(await settle(1))).toEqual(["Stop"]);
     expect(listeners.size).toBe(0);
-    await settle(6);
   });
 
   test("a Stop without a reply does not suppress the later Stop that has it", async () => {

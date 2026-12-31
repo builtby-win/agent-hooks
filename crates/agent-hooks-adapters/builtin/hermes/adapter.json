@@ -95,6 +95,8 @@
         "post_tool_call": {"lifecycle": "PostToolUse", "capability": "observe"},
         "pre_approval_request": {"lifecycle": "PermissionRequest", "capability": "observe"},
         "post_approval_response": {"lifecycle": "PostToolUse", "capability": "observe"},
+        "on_human_input_request": {"lifecycle": "Notification", "capability": "observe"},
+        "on_human_input_resolved": {"lifecycle": "TurnStart", "capability": "observe"},
         "subagent_start": {"lifecycle": "SubagentStart", "capability": "observe"},
         "subagent_stop": {"lifecycle": "SubagentStop", "capability": "observe"},
         "on_session_end": {"lifecycle": "Stop", "capability": "observe"},

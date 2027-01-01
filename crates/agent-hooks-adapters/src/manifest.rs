@@ -928,7 +928,7 @@ pub struct VersionSpec {
     /// shim's budget only; never written into host config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_timeout_secs: Option<u64>,
-    /// Follow new assistant text from the hook's transcript. Native importer
+    /// Follow new messages from the hook's transcript. Native importer
     /// support is specific to an adapter id, so extensions must opt in afresh.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_follow: bool,

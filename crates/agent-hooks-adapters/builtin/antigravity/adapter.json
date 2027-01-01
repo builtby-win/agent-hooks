@@ -21,6 +21,7 @@
         "model_args": ["--model", "{model}"],
         "yolo_args": ["--dangerously-skip-permissions"]
       },
+      "history_follow": true,
       "verified_against": "1.5.32",
       "install": [
         {

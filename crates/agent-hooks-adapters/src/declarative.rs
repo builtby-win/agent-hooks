@@ -222,28 +222,21 @@ fn is_user_transcript_row(row: &serde_json::Value) -> bool {
         || row.get("type").and_then(serde_json::Value::as_str) == Some("USER_INPUT")
 }
 
-/// Whether the model has already answered the newest user row. Antigravity
-/// restarts `invocationNum` at 0 when a finished background task wakes the
-/// agent, exactly as it does for a submitted prompt. A submitted prompt is on
-/// disk before the hook runs; the wake-up's own system row is not, so the
-/// model's last row is what tells the two apart.
-fn latest_prompt_is_answered(transcript_path: &str) -> bool {
-    let Some((buf, first_line)) = read_transcript_tail(transcript_path) else {
-        return false;
-    };
+/// Newest row written by the user or the model. Antigravity restarts
+/// `invocationNum` at 0 when a finished background task wakes the agent,
+/// exactly as it does for a submitted prompt. A submitted prompt is on disk
+/// before the hook runs; the wake-up's own system row is not, so a newest row
+/// from the model is what gives a wake-up away.
+fn newest_turn_row(transcript_path: &str) -> Option<serde_json::Value> {
+    let (buf, first_line) = read_transcript_tail(transcript_path)?;
     let tail = String::from_utf8_lossy(&buf[first_line..]);
-    for line in tail.lines().rev() {
-        let Ok(row) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-            continue;
-        };
-        if is_user_transcript_row(&row) {
-            return false;
-        }
-        if row.get("source").and_then(serde_json::Value::as_str) == Some("MODEL") {
-            return true;
-        }
-    }
-    false
+    tail.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+        .find(|row| {
+            is_user_transcript_row(row)
+                || row.get("source").and_then(serde_json::Value::as_str) == Some("MODEL")
+        })
 }
 
 fn extract_latest_prompt(transcript_path: &str) -> Option<String> {
@@ -2201,19 +2194,25 @@ impl HarnessAdapter for DeclarativeAdapter {
             .find_event_spec(&host_event)
             .map(|(_, s)| s.clone())
             .ok_or_else(|| AdapterError::UnsupportedEvent(host_event.clone()))?;
+        // The hook names no message id; the prompt's transcript step gives it
+        // the id the followed transcript row has, so both land in one entry.
+        let mut prompt_message_id = None;
         if self.manifest.id == "antigravity" && host_event == "PreInvocation" {
-            let first_invocation = payload_for_fields
+            spec.lifecycle = LifecycleRef::PreLLMCall;
+            if payload_for_fields
                 .get("invocationNum")
                 .and_then(serde_json::Value::as_u64)
-                == Some(0);
-            spec.lifecycle = if first_invocation
-                && !extract_transcript_path(&payload_for_fields)
-                    .is_some_and(|path| latest_prompt_is_answered(&path))
+                == Some(0)
             {
-                LifecycleRef::UserPromptSubmit
-            } else {
-                LifecycleRef::PreLLMCall
-            };
+                let newest = extract_transcript_path(&payload_for_fields)
+                    .and_then(|path| newest_turn_row(&path));
+                if newest.as_ref().is_none_or(is_user_transcript_row) {
+                    spec.lifecycle = LifecycleRef::UserPromptSubmit;
+                    prompt_message_id = newest
+                        .and_then(|row| row.get("step_index")?.as_u64())
+                        .map(crate::importers::antigravity::message_id);
+                }
+            }
         }
 
         // capture for format_response
@@ -2507,7 +2506,8 @@ impl HarnessAdapter for DeclarativeAdapter {
             native_turn_id,
             native_message_id: first_across(&id_payloads, |p| {
                 extract_string_via_sources(p, &message_id_sources)
-            }),
+            })
+            .or(prompt_message_id),
             native_tool_call_id: first_across(&id_payloads, |p| {
                 extract_string_via_sources(p, &tool_call_id_sources)
             }),

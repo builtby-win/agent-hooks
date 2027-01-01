@@ -1406,6 +1406,85 @@ fn codex_follows_rollout_messages_and_reconciles_stop() {
     assert_eq!(items[3]["text"], "done");
 }
 
+/// Hook and transcript order captured from a live `agy` 1.6.7: a message sent
+/// into a running turn reaches the transcript only, and a finished background
+/// task wakes the agent with the same hook as a submitted prompt.
+#[test]
+fn antigravity_stores_each_user_message_once_and_in_order() {
+    let live = LiveTranscript::new("antigravity");
+    let step = |index: u64, source: &str, kind: &str, content: &str| {
+        let content = match source {
+            "USER_EXPLICIT" => format!("<USER_REQUEST>\n{content}\n</USER_REQUEST>"),
+            _ => content.to_string(),
+        };
+        live.append(
+            &(json!({"step_index": index, "source": source, "type": kind, "status": "DONE",
+                "created_at": format!("2026-01-01T00:00:{index:02}Z"), "content": content})
+            .to_string()
+                + "\n"),
+        );
+    };
+    let user = |index, text| step(index, "USER_EXPLICIT", "USER_INPUT", text);
+    let reply = |index, text| step(index, "MODEL", "PLANNER_RESPONSE", text);
+    let invoke = |num: u64| live.hook("PreInvocation", json!({"invocationNum": num}));
+    let run_tool = |id: &str| {
+        let call = json!({"toolCall": {"id": id, "name": "run_command", "args": {}}});
+        live.hook("PreToolUse", call.clone());
+        live.hook("PostToolUse", call);
+    };
+    let stop = |idle: bool| {
+        live.hook(
+            "Stop",
+            json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": idle}),
+        );
+    };
+
+    user(0, "Build it");
+    invoke(0);
+    reply(1, "Building");
+    run_tool("call_1");
+    step(2, "MODEL", "GENERIC", "ok");
+    invoke(1);
+    user(3, "Use release mode");
+    reply(4, "Switching to release");
+    run_tool("call_2");
+    step(5, "MODEL", "GENERIC", "running in background");
+    invoke(2);
+    reply(6, "Waiting for the build");
+    stop(false);
+    // The task finishes: no new prompt, and its row follows the hook.
+    invoke(0);
+    step(7, "SYSTEM", "SYSTEM_MESSAGE", "task finished");
+    reply(8, "Built");
+    stop(true);
+    // The same words sent again are a new message.
+    user(9, "Build it");
+    invoke(0);
+
+    let items = live.items();
+    let seen: Vec<_> = items
+        .iter()
+        .map(|e| {
+            let body = e["text"].as_str().or(e["tool_call_id"].as_str());
+            (e["kind"].as_str().unwrap(), body.unwrap())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("user", "Build it"),
+            ("assistant", "Building"),
+            ("tool", "call_1"),
+            ("user", "Use release mode"),
+            ("assistant", "Switching to release"),
+            ("tool", "call_2"),
+            ("assistant", "Waiting for the build"),
+            ("assistant", "Built"),
+            ("user", "Build it"),
+        ]
+    );
+}
+
 #[test]
 fn omp_keeps_plugin_messages_without_following_the_transcript() {
     let live = LiveTranscript::new("omp");

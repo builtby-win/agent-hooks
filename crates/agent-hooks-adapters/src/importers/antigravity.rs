@@ -18,6 +18,12 @@
 //! `MODEL` result steps answer them in order, so calls get the synthetic id
 //! `<conversation>:<step>:<n>` (live `toolCall.id` values are not recorded,
 //! these rows will not merge with live tool rows). No workspace is recorded.
+//!
+//! While a conversation runs, `transcript_full.jsonl` is only appended to, in
+//! order, and a planner step is on disk before the hooks of its tool calls
+//! fire. Live follow reads that tail. It is the only record of a message the
+//! user sends into a running turn: no hook reports one.
+//!
 //! The IDE (`~/.gemini/antigravity`) keeps no readable transcript.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -32,7 +38,10 @@ use agent_hooks_protocol::{
 use serde_json::Value;
 
 use crate::error::AdapterError;
-use crate::importer::{text_delivery_id, tool_delivery_id, ImportProgress, TranscriptImporter};
+use crate::importer::{
+    follow_rows, text_delivery_id, tool_delivery_id, FollowParser, ImportProgress,
+    TranscriptImporter,
+};
 
 /// Same id the live hook events use.
 const HARNESS: &str = "antigravity";
@@ -69,6 +78,40 @@ impl TranscriptImporter for AntigravityImporter {
             .collect();
         files.sort();
         files
+    }
+
+    fn follow_parser(&self) -> Option<FollowParser> {
+        Some(|path, session, offset, bytes, sink| {
+            for (_, step) in follow_rows(offset, bytes) {
+                let field = |k: &str| step.get(k).and_then(Value::as_str);
+                let Some(index) = step.get("step_index").and_then(Value::as_u64) else {
+                    continue;
+                };
+                if let Some(message) = map_message(session, path, index, &step) {
+                    sink(message);
+                } else if field("source") == Some("MODEL")
+                    && field("type") != Some("PLANNER_RESPONSE")
+                {
+                    // Live tool rows are keyed by a call id the transcript
+                    // does not have; report only that a tool ran here.
+                    if let Some(timestamp_ms) = timestamp_ms(&step) {
+                        sink(capture(
+                            session,
+                            tool_delivery_id(&format!("{session}:{index}"), "result"),
+                            timestamp_ms,
+                            CaptureEntry {
+                                kind: HistoryEntryKind::Tool,
+                                text: None,
+                                native_message_id: None,
+                                tool_call_id: None,
+                                tool_name: None,
+                                tool_status: Some(HistoryToolStatus::Completed),
+                            },
+                        ));
+                    }
+                }
+            }
+        })
     }
 
     fn import_file(
@@ -156,6 +199,69 @@ fn decode_tool_args(step: &mut Value) {
     }
 }
 
+/// Message id of a step; steps carry none of their own.
+pub(crate) fn message_id(step_index: u64) -> String {
+    format!("step-{step_index}")
+}
+
+fn timestamp_ms(step: &Value) -> Option<u64> {
+    let created = step.get("created_at")?.as_str()?;
+    let time = chrono::DateTime::parse_from_rfc3339(created).ok()?;
+    Some(u64::try_from(time.timestamp_millis()).unwrap_or(0))
+}
+
+fn capture(
+    session_id: &str,
+    delivery_id: String,
+    timestamp_ms: u64,
+    entry: CaptureEntry,
+) -> Capture {
+    Capture {
+        origin: LOCAL_ORIGIN.to_string(),
+        harness: HARNESS.to_string(),
+        session_id: session_id.to_string(),
+        parent_session_id: None,
+        workspace: None,
+        title: None,
+        status: "idle".to_string(),
+        delivery_id,
+        timestamp_ms,
+        turn_id: None,
+        entry: Some(entry),
+    }
+}
+
+/// The user or assistant text of one step, if it has any.
+fn map_message(session_id: &str, path: &Path, index: u64, step: &Value) -> Option<Capture> {
+    let field = |k: &str| step.get(k).and_then(Value::as_str);
+    // Cleared steps had their payload wiped.
+    if field("status") == Some("CLEARED") {
+        return None;
+    }
+    let content = field("content")?;
+    let (kind, text) = match (field("source")?, field("type")?) {
+        ("USER_EXPLICIT", "USER_INPUT") => (HistoryEntryKind::User, user_request(content)),
+        ("MODEL", "PLANNER_RESPONSE") => (HistoryEntryKind::Assistant, content),
+        _ => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(capture(
+        session_id,
+        text_delivery_id(path, index, 0, kind.as_str()),
+        timestamp_ms(step)?,
+        CaptureEntry {
+            kind,
+            text: Some(text.to_string()),
+            native_message_id: Some(message_id(index)),
+            tool_call_id: None,
+            tool_name: None,
+            tool_status: None,
+        },
+    ))
+}
+
 /// Emit the captures of one step. `false` when it looked like conversation
 /// but could not be mapped; bookkeeping steps report `true`.
 fn map_step(
@@ -174,43 +280,15 @@ fn map_step(
     if str_field("status") == Some("CLEARED") {
         return true;
     }
-    let Some(timestamp_ms) = str_field("created_at")
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| u64::try_from(t.timestamp_millis()).unwrap_or(0))
-    else {
+    let Some(timestamp_ms) = timestamp_ms(step) else {
         return false;
     };
     let content = str_field("content").unwrap_or_default();
-
-    let capture = |delivery_id: String, entry: CaptureEntry| Capture {
-        origin: LOCAL_ORIGIN.to_string(),
-        harness: HARNESS.to_string(),
-        session_id: session_id.to_string(),
-        parent_session_id: None,
-        workspace: None,
-        title: None,
-        status: "idle".to_string(),
-        delivery_id,
-        timestamp_ms,
-        turn_id: None,
-        entry: Some(entry),
-    };
-    let message = |kind: HistoryEntryKind, text: &str| {
-        capture(
-            text_delivery_id(path, index, 0, kind.as_str()),
-            CaptureEntry {
-                kind,
-                text: Some(text.to_string()),
-                native_message_id: Some(format!("step-{index}")),
-                tool_call_id: None,
-                tool_name: None,
-                tool_status: None,
-            },
-        )
-    };
     let tool = |id: &str, name: &str, status, text, phase| {
         capture(
+            session_id,
             tool_delivery_id(id, phase),
+            timestamp_ms,
             CaptureEntry {
                 kind: HistoryEntryKind::Tool,
                 text,
@@ -222,17 +300,11 @@ fn map_step(
         )
     };
 
+    if let Some(message) = map_message(session_id, path, index, step) {
+        sink(message);
+    }
     match (source, kind) {
-        ("USER_EXPLICIT", "USER_INPUT") => {
-            let request = user_request(content);
-            if !request.trim().is_empty() {
-                sink(message(HistoryEntryKind::User, request));
-            }
-        }
         ("MODEL", "PLANNER_RESPONSE") => {
-            if !content.trim().is_empty() {
-                sink(message(HistoryEntryKind::Assistant, content));
-            }
             pending.clear();
             let calls = step
                 .get("tool_calls")
@@ -284,7 +356,8 @@ fn map_step(
                 "result",
             ));
         }
-        // Checkpoints, system messages, errors, directory rules, history.
+        // User input, checkpoints, system messages, errors, directory rules,
+        // history.
         _ => {}
     }
     true

@@ -26,7 +26,9 @@ use agent_hooks_protocol::{
 use serde_json::Value;
 
 use crate::error::AdapterError;
-use crate::importer::{text_delivery_id, tool_delivery_id, ImportProgress, TranscriptImporter};
+use crate::importer::{
+    is_user_message, text_delivery_id, tool_delivery_id, ImportProgress, TranscriptImporter,
+};
 
 /// Same id the live hook events use, so rows merge.
 const HARNESS: &str = "codex";
@@ -77,7 +79,11 @@ impl TranscriptImporter for CodexImporter {
             };
             let mut tool_names = HashMap::new();
             for (pos, row) in crate::importer::follow_rows(offset, bytes) {
-                map_line(&row, path, pos, &mut ctx, &mut tool_names, sink);
+                map_line(&row, path, pos, &mut ctx, &mut tool_names, &mut |c| {
+                    if !is_user_message(&c) {
+                        sink(c);
+                    }
+                });
             }
         })
     }

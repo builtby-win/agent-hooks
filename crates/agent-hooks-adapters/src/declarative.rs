@@ -2208,9 +2208,8 @@ impl HarnessAdapter for DeclarativeAdapter {
                     .and_then(|path| newest_turn_row(&path));
                 if newest.as_ref().is_none_or(is_user_transcript_row) {
                     spec.lifecycle = LifecycleRef::UserPromptSubmit;
-                    prompt_message_id = newest
-                        .and_then(|row| row.get("step_index")?.as_u64())
-                        .map(crate::importers::antigravity::message_id);
+                    prompt_message_id =
+                        newest.and_then(|row| crate::importers::antigravity::live_message_id(&row));
                 }
             }
         }

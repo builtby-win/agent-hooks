@@ -92,6 +92,18 @@ pub trait TranscriptImporter: Send + Sync {
         from_offset: u64,
         sink: &mut dyn FnMut(Capture),
     ) -> Result<ImportProgress, AdapterError>;
+
+    /// Whether [`Self::tool_outputs`] can look up finished tool outputs for `history repair`.
+    fn supports_tool_outputs(&self) -> bool {
+        false
+    }
+
+    /// Hand the sink every finished tool call in the transcripts under `home`, including those of
+    /// subagents: its id, and its output if it has any. A call can come up more than once. `false`
+    /// when this importer cannot; `history repair` then leaves the harness alone.
+    fn tool_outputs(&self, _home: &Path, _sink: &mut dyn FnMut(&str, Option<String>)) -> bool {
+        false
+    }
 }
 
 /// Importer for a builtin adapter id, if one ships. Add new importers here.

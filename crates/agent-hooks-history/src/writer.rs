@@ -28,6 +28,14 @@ pub enum RecordOutcome {
     Duplicate,
 }
 
+/// A stored tool output that is only a number, see [`HistoryWriter::numeric_tool_outputs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumericToolOutput {
+    pub seq: i64,
+    pub tool_call_id: String,
+    pub output: String,
+}
+
 /// Single-writer handle to an initialized store.
 pub struct HistoryWriter {
     conn: Connection,
@@ -337,6 +345,58 @@ impl HistoryWriter {
             params![origin, harness, session_id],
             |r| r.get(0),
         )?)
+    }
+
+    /// Tool calls of `harness` whose whole output is a number. Adapters up to 0.20.8 stored how
+    /// long a Claude Code tool took in place of what it printed.
+    pub fn numeric_tool_outputs(
+        &self,
+        origin: &str,
+        harness: &str,
+    ) -> Result<Vec<NumericToolOutput>, HistoryError> {
+        let mut query = self.conn.prepare(
+            "SELECT e.seq, e.tool_call_id, e.tool_output
+             FROM entries e JOIN sessions s ON s.first_seq = e.session_ref
+             WHERE s.origin = ?1 AND s.harness = ?2 AND e.kind = 'tool'
+               AND e.tool_call_id IS NOT NULL
+               AND typeof(e.tool_output) = 'text' AND e.tool_output <> ''
+               AND e.tool_output NOT GLOB '*[^0-9]*'",
+        )?;
+        let rows = query.query_map(params![origin, harness], |r| {
+            Ok(NumericToolOutput {
+                seq: r.get(0)?,
+                tool_call_id: r.get(1)?,
+                output: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Put `output` in place of each stored number, in one transaction. An entry that changed since
+    /// it was listed is left alone, and nothing else about the entries changes.
+    pub fn replace_numeric_tool_outputs(
+        &mut self,
+        replacements: &[(NumericToolOutput, Option<String>)],
+    ) -> Result<(), HistoryError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = user_version(&tx)?;
+        if found != SCHEMA_VERSION {
+            return Err(version_mismatch(found));
+        }
+        for (stored, output) in replacements {
+            tx.execute(
+                "UPDATE entries SET tool_output = ?1 WHERE seq = ?2 AND tool_output = ?3",
+                params![encode(output.as_deref())?, stored.seq, stored.output],
+            )?;
+        }
+        tx.execute(
+            "UPDATE index_meta SET last_persisted_ms = ?1 WHERE id = 1",
+            [now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Persist one capture atomically. The schema version is re-checked

@@ -75,7 +75,7 @@
         "prompt": ["prompt", "user_prompt", "userPrompt", "message", "input", "content"],
         "tool_name": ["tool_name", "toolName", "tool", "name"],
         "tool_input": ["tool_input", "toolInput", "input", "params", "arguments"],
-        "tool_output": ["tool_output", "toolOutput", "tool_response", "output", "result", "content", "output_preview", "duration_ms"],
+        "tool_output": ["tool_output", "toolOutput", "tool_response.file.content", "tool_response.filePath", "tool_response", "output", "result", "content", "output_preview"],
         "error": ["error", "tool_error", "failure", "message", "is_interrupt"],
         "success": ["success"],
         "summary": ["summary", "message", "reason", "result", "stop_reason"],
@@ -161,8 +161,7 @@
             "output",
             "result",
             "content",
-            "output_preview",
-            "duration_ms"
+            "output_preview"
           ]
         },
         "PostToolUseFailure": {

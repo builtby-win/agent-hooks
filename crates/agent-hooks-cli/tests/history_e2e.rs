@@ -1755,6 +1755,155 @@ fn backfill_skips_live_sessions_and_fills_missing_ones() {
     assert_eq!(messages(home.path(), &dir, "new-1").len(), 2);
 }
 
+/// Versions up to 0.20.8 stored how long a Claude Code tool took as its output. `repair` takes the
+/// real output from the transcripts and touches nothing else.
+#[test]
+fn repair_restores_numeric_tool_outputs_from_transcripts() {
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = home.path().join("history");
+    assert!(history_cli(home.path(), &dir, &["init"]).0);
+    let call = |id: &str, output: &str| {
+        for (event, field, value) in [
+            ("PreToolUse", "tool_input", json!({"command": id})),
+            ("PostToolUse", "tool_response", json!(output)),
+        ] {
+            let payload = json!({
+                "session_id": "live-1", "tool_name": "Bash", "tool_use_id": id, field: value,
+            });
+            assert!(shim(home.path(), &dir, "claude-code", event, payload)
+                .status
+                .success());
+        }
+    };
+    for id in [
+        "long", "silent", "counted", "deleted", "subagent", "preview",
+    ] {
+        call(id, "274");
+    }
+    call("fine", "already text");
+
+    let result = |id: &str, content: Value, extra: Value| {
+        let mut row = json!({
+            "type": "user", "uuid": id, "sessionId": "live-1", "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content},
+            ]},
+        });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row.to_string() + "\n"
+    };
+    let long = "line\n".repeat(1000);
+    let project = home.path().join(".claude/projects/-work");
+    std::fs::create_dir_all(project.join("live-1/subagents")).unwrap();
+    std::fs::write(
+        project.join("live-1.jsonl"),
+        [
+            "not json \"tool_result\"\n".to_string(),
+            result("long", json!(long), json!({})),
+            result("silent", json!([{"type": "image"}]), json!({})),
+            result("counted", json!("274"), json!({})),
+            result("fine", json!("something else"), json!({})),
+            result(
+                "preview",
+                json!("<persisted-output>"),
+                json!({"toolUseResult": {
+                    "stdout": "all of it", "stderr": "", "persistedOutputPath": "/x",
+                }}),
+            ),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("live-1/subagents/agent-1.jsonl"),
+        result(
+            "subagent",
+            json!("from a helper"),
+            json!({"isSidechain": true}),
+        ),
+    )
+    .unwrap();
+
+    let before = messages(home.path(), &dir, "live-1");
+    let expected = json!({
+        "harness": "claude-code", "suspect": 6, "restored": 3, "cleared": 1, "correct": 1,
+        "not_found": 1,
+    });
+    let (ok, dry) = history_cli(home.path(), &dir, &["repair", "--dry-run"]);
+    assert!(ok, "{dry}");
+    assert_eq!(dry["harnesses"], json!([expected]));
+    assert_eq!(messages(home.path(), &dir, "live-1"), before);
+
+    let (ok, done) = history_cli(home.path(), &dir, &["repair"]);
+    assert!(ok, "{done}");
+    assert_eq!(done["harnesses"], json!([expected]));
+    let after = messages(home.path(), &dir, "live-1");
+    for (before, after) in before.iter().zip(&after) {
+        let id = after["tool_call_id"].as_str().unwrap();
+        let output = match id {
+            "long" => json!(long),
+            "silent" => Value::Null,
+            "subagent" => json!("from a helper"),
+            "preview" => json!("all of it"),
+            "fine" => json!("already text"),
+            _ => json!("274"),
+        };
+        assert_eq!(after["tool_output"], output, "{id}");
+        let without_output = |entry: &Value| {
+            let mut entry = entry.clone();
+            entry.as_object_mut().unwrap().remove("tool_output");
+            entry
+        };
+        assert_eq!(without_output(before), without_output(after), "{id}");
+    }
+
+    // Once more finds only what it had to leave.
+    let (_, again) = history_cli(home.path(), &dir, &["repair"]);
+    assert_eq!(
+        again["harnesses"][0]["suspect"], 2,
+        "the real number and the lost one: {again}"
+    );
+}
+
+#[test]
+fn repair_with_no_suspect_rows_reports_zero_without_scanning_transcripts() {
+    let home = tempfile::TempDir::new().unwrap();
+    let dir = home.path().join("history");
+    assert!(history_cli(home.path(), &dir, &["init"]).0);
+
+    // Record a clean non-numeric tool output so the DB is non-empty, with 0 suspect rows.
+    let out = shim(
+        home.path(),
+        &dir,
+        "claude-code",
+        "PostToolUse",
+        json!({
+            "session_id": "clean-1",
+            "tool_name": "Bash",
+            "tool_use_id": "ok-1",
+            "tool_response": {"stdout": "hello world", "stderr": ""},
+            "duration_ms": 120
+        }),
+    );
+    assert!(out.status.success());
+
+    let (ok, report) = history_cli(home.path(), &dir, &["repair"]);
+    assert!(ok, "{report}");
+    assert_eq!(
+        report["harnesses"],
+        json!([{
+            "harness": "claude-code",
+            "suspect": 0,
+            "restored": 0,
+            "cleared": 0,
+            "correct": 0,
+            "not_found": 0,
+        }])
+    );
+}
+
 /// Backfill tables are additive: they appear lazily, never change
 /// `user_version`, and a store without them backfills and reads fine.
 #[test]

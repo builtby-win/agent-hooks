@@ -234,6 +234,8 @@ pub enum HistoryCommand {
     Status(HistoryDirArgs),
     /// Import past conversations from harness transcripts (adapters with a built-in importer or a manifest `history_backfill` command)
     Backfill(HistoryBackfillArgs),
+    /// Restore tool outputs that older versions stored as a bare number (how long a Claude Code tool took), from the harness's transcripts
+    Repair(HistoryRepairArgs),
     /// Store normalized history records read as NDJSON from stdin (the
     /// `history_backfill` output format), without running any command
     Import(HistoryImportArgs),
@@ -244,6 +246,16 @@ pub struct HistoryImportArgs {
     /// Harness (adapter id) the records belong to
     #[arg(long)]
     pub harness: String,
+    /// History directory (default: $AGENT_HOOKS_HISTORY_DIR, else ~/.agent-hooks/history)
+    #[arg(long = "history-dir", value_name = "PATH")]
+    pub history_dir: Option<PathBuf>,
+}
+
+#[derive(Parser, Debug)]
+pub struct HistoryRepairArgs {
+    /// Report what would change without writing anything
+    #[arg(long)]
+    pub dry_run: bool,
     /// History directory (default: $AGENT_HOOKS_HISTORY_DIR, else ~/.agent-hooks/history)
     #[arg(long = "history-dir", value_name = "PATH")]
     pub history_dir: Option<PathBuf>,

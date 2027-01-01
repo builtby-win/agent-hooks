@@ -17,7 +17,7 @@ pub use error::HistoryError;
 pub use reader::{HistoryReader, MessagesQuery, SessionsQuery};
 pub use search::MessageSearchQuery;
 pub use store::{init_store, InitReport};
-pub use writer::{BackfillFile, FollowQuery, HistoryWriter, RecordOutcome};
+pub use writer::{BackfillFile, FollowQuery, HistoryWriter, NumericToolOutput, RecordOutcome};
 
 /// `PRAGMA user_version` of the schema this crate reads and writes.
 pub const SCHEMA_VERSION: u32 = 2;

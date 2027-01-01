@@ -87,7 +87,9 @@ impl TranscriptImporter for AntigravityImporter {
                 let Some(index) = step.get("step_index").and_then(Value::as_u64) else {
                     continue;
                 };
-                if let Some(message) = map_message(session, path, index, &step) {
+                let message = live_message_id(&step)
+                    .and_then(|id| map_message(session, path, index, id, &step));
+                if let Some(message) = message {
                     sink(message);
                 } else if field("source") == Some("MODEL")
                     && field("type") != Some("PLANNER_RESPONSE")
@@ -199,9 +201,14 @@ fn decode_tool_args(step: &mut Value) {
     }
 }
 
-/// Message id of a step; steps carry none of their own.
-pub(crate) fn message_id(step_index: u64) -> String {
-    format!("step-{step_index}")
+/// Message id of a step seen while the conversation runs; steps carry none of
+/// their own. `/rewind` appends the new branch under the step indexes it
+/// dropped, so the index alone would overwrite the earlier message. Imports
+/// keep only the surviving branch and need no more than the index.
+pub(crate) fn live_message_id(step: &Value) -> Option<String> {
+    let index = step.get("step_index")?.as_u64()?;
+    let created_at = step.get("created_at")?.as_str()?;
+    Some(format!("step-{index}@{created_at}"))
 }
 
 fn timestamp_ms(step: &Value) -> Option<u64> {
@@ -232,7 +239,13 @@ fn capture(
 }
 
 /// The user or assistant text of one step, if it has any.
-fn map_message(session_id: &str, path: &Path, index: u64, step: &Value) -> Option<Capture> {
+fn map_message(
+    session_id: &str,
+    path: &Path,
+    index: u64,
+    message_id: String,
+    step: &Value,
+) -> Option<Capture> {
     let field = |k: &str| step.get(k).and_then(Value::as_str);
     // Cleared steps had their payload wiped.
     if field("status") == Some("CLEARED") {
@@ -254,7 +267,7 @@ fn map_message(session_id: &str, path: &Path, index: u64, step: &Value) -> Optio
         CaptureEntry {
             kind,
             text: Some(text.to_string()),
-            native_message_id: Some(message_id(index)),
+            native_message_id: Some(message_id),
             tool_call_id: None,
             tool_name: None,
             tool_status: None,
@@ -300,7 +313,7 @@ fn map_step(
         )
     };
 
-    if let Some(message) = map_message(session_id, path, index, step) {
+    if let Some(message) = map_message(session_id, path, index, format!("step-{index}"), step) {
         sink(message);
     }
     match (source, kind) {

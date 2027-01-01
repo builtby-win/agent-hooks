@@ -1407,19 +1407,22 @@ fn codex_follows_rollout_messages_and_reconciles_stop() {
 }
 
 /// Hook and transcript order captured from a live `agy` 1.6.7: a message sent
-/// into a running turn reaches the transcript only, and a finished background
-/// task wakes the agent with the same hook as a submitted prompt.
+/// into a running turn reaches the transcript only, a finished background
+/// task wakes the agent with the same hook as a submitted prompt, and
+/// `/rewind` appends new steps under indexes that are already taken.
 #[test]
 fn antigravity_stores_each_user_message_once_and_in_order() {
     let live = LiveTranscript::new("antigravity");
+    let clock = std::cell::Cell::new(0);
     let step = |index: u64, source: &str, kind: &str, content: &str| {
+        clock.set(clock.get() + 1);
         let content = match source {
             "USER_EXPLICIT" => format!("<USER_REQUEST>\n{content}\n</USER_REQUEST>"),
             _ => content.to_string(),
         };
         live.append(
             &(json!({"step_index": index, "source": source, "type": kind, "status": "DONE",
-                "created_at": format!("2026-01-01T00:00:{index:02}Z"), "content": content})
+                "created_at": format!("2026-01-01T00:00:{:02}Z", clock.get()), "content": content})
             .to_string()
                 + "\n"),
         );
@@ -1460,6 +1463,13 @@ fn antigravity_stores_each_user_message_once_and_in_order() {
     // The same words sent again are a new message.
     user(9, "Build it");
     invoke(0);
+    reply(10, "Building again");
+    stop(true);
+    // Rewound to step 9: the new branch must not replace the old one.
+    user(9, "Ship it");
+    invoke(0);
+    reply(10, "Shipped");
+    stop(true);
 
     let items = live.items();
     let seen: Vec<_> = items
@@ -1481,6 +1491,9 @@ fn antigravity_stores_each_user_message_once_and_in_order() {
             ("assistant", "Waiting for the build"),
             ("assistant", "Built"),
             ("user", "Build it"),
+            ("assistant", "Building again"),
+            ("user", "Ship it"),
+            ("assistant", "Shipped"),
         ]
     );
 }

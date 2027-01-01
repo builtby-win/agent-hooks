@@ -222,6 +222,30 @@ fn is_user_transcript_row(row: &serde_json::Value) -> bool {
         || row.get("type").and_then(serde_json::Value::as_str) == Some("USER_INPUT")
 }
 
+/// Whether the model has already answered the newest user row. Antigravity
+/// restarts `invocationNum` at 0 when a finished background task wakes the
+/// agent, exactly as it does for a submitted prompt. A submitted prompt is on
+/// disk before the hook runs; the wake-up's own system row is not, so the
+/// model's last row is what tells the two apart.
+fn latest_prompt_is_answered(transcript_path: &str) -> bool {
+    let Some((buf, first_line)) = read_transcript_tail(transcript_path) else {
+        return false;
+    };
+    let tail = String::from_utf8_lossy(&buf[first_line..]);
+    for line in tail.lines().rev() {
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
+        if is_user_transcript_row(&row) {
+            return false;
+        }
+        if row.get("source").and_then(serde_json::Value::as_str) == Some("MODEL") {
+            return true;
+        }
+    }
+    false
+}
+
 fn extract_latest_prompt(transcript_path: &str) -> Option<String> {
     let (buf, first_line) = read_transcript_tail(transcript_path)?;
     let tail = String::from_utf8_lossy(&buf[first_line..]);
@@ -2178,10 +2202,13 @@ impl HarnessAdapter for DeclarativeAdapter {
             .map(|(_, s)| s.clone())
             .ok_or_else(|| AdapterError::UnsupportedEvent(host_event.clone()))?;
         if self.manifest.id == "antigravity" && host_event == "PreInvocation" {
-            spec.lifecycle = if payload_for_fields
+            let first_invocation = payload_for_fields
                 .get("invocationNum")
                 .and_then(serde_json::Value::as_u64)
-                == Some(0)
+                == Some(0);
+            spec.lifecycle = if first_invocation
+                && !extract_transcript_path(&payload_for_fields)
+                    .is_some_and(|path| latest_prompt_is_answered(&path))
             {
                 LifecycleRef::UserPromptSubmit
             } else {

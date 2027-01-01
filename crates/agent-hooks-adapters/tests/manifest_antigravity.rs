@@ -130,6 +130,55 @@ fn manifest_antigravity_session_and_invocation_lifecycle() {
     assert!(matches!(post.lifecycle, AgentLifecycle::PostLLMCall));
 }
 
+/// A finished background task wakes the agent with `invocationNum` 0 and no
+/// new prompt (agy payload and row order captured live). Reading it as a
+/// submit repeated the user's last message on every wake-up.
+#[test]
+fn background_task_wake_up_is_not_a_submitted_prompt() {
+    const USER: &str = r#"{"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>Build it</USER_REQUEST>"}"#;
+    const TASK: &str = r#"{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task"}"#;
+    const REPLY: &str =
+        r#"{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"waiting"}"#;
+    const WAKE: &str =
+        r#"{"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"Task finished"}"#;
+    let adapter = load_adapter();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transcript = dir.path().join("transcript.jsonl");
+    let submitted = |rows: &[&str]| {
+        std::fs::write(&transcript, rows.join("\n") + "\n").expect("write transcript");
+        let payload = serde_json::json!({
+            "conversationId": "ag-1",
+            "invocationNum": 0,
+            "initialNumSteps": rows.len(),
+            "transcriptPath": transcript,
+        });
+        let event = adapter
+            .parse_event(&make_input("PreInvocation", &payload.to_string()))
+            .expect("parse PreInvocation");
+        assert_eq!(event.status, NormalizedStatus::Running);
+        match event.lifecycle {
+            AgentLifecycle::UserPromptSubmit { user_prompt } => user_prompt,
+            AgentLifecycle::PreLLMCall => None,
+            other => panic!("unexpected lifecycle {other:?}"),
+        }
+    };
+
+    assert_eq!(submitted(&[USER]).as_deref(), Some("Build it"));
+    // The wake-up's own row usually lands after the hook has run.
+    assert_eq!(submitted(&[USER, TASK, REPLY]), None);
+    assert_eq!(submitted(&[USER, TASK, REPLY, WAKE]), None);
+    // Sending the same words again is still a new message.
+    assert_eq!(
+        submitted(&[USER, TASK, REPLY, WAKE, REPLY, USER]).as_deref(),
+        Some("Build it")
+    );
+    // A task finishing just as the user sends must not swallow the message.
+    assert_eq!(
+        submitted(&[USER, TASK, REPLY, USER, WAKE]).as_deref(),
+        Some("Build it")
+    );
+}
+
 #[test]
 fn manifest_antigravity_pretooluse_gate() {
     let adapter = load_adapter();

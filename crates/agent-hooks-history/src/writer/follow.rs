@@ -158,8 +158,10 @@ fn free_seq_before(conn: &Connection, tool_seq: i64, placed: i64) -> rusqlite::R
 }
 
 enum Item {
-    Assistant(Box<Capture>),
+    Message(Box<Capture>),
     ToolUse(String),
+    /// A finished tool the transcript gives no call id for.
+    UnidentifiedTool,
 }
 
 pub(super) struct Batch {
@@ -176,7 +178,7 @@ enum ApplyOutcome {
 }
 
 impl HistoryWriter {
-    /// Persist appended assistant messages before their triggering hook.
+    /// Persist appended messages before their triggering hook.
     /// The parser receives only complete lines and their absolute start.
     pub fn record_following(
         &mut self,
@@ -189,7 +191,7 @@ impl HistoryWriter {
     }
 
     /// Continue a followed session's stored transcript cursor, storing newly
-    /// completed assistant messages exactly as a hook would. Returns the
+    /// completed messages exactly as a hook would. Returns the
     /// number of messages stored or adopted (`0` if the session has no cursor,
     /// its harness has no live parser, or nothing new arrived before
     /// `query.wait` elapsed). Holds no database lock or open transaction while
@@ -356,14 +358,17 @@ fn read_batch_for(
                 return;
             }
             let Some(entry) = &c.entry else { return };
-            if entry.kind == HistoryEntryKind::Assistant && entry.text.is_some() {
-                items.push(Item::Assistant(Box::new(c)));
-            } else if entry.kind == HistoryEntryKind::Tool
-                && entry.tool_status == Some(HistoryToolStatus::Running)
-            {
-                if let Some(id) = &entry.tool_call_id {
-                    items.push(Item::ToolUse(id.clone()));
+            if entry.kind != HistoryEntryKind::Tool {
+                if entry.text.is_some() {
+                    items.push(Item::Message(Box::new(c)));
                 }
+                return;
+            }
+            let running = entry.tool_status == Some(HistoryToolStatus::Running);
+            match &entry.tool_call_id {
+                Some(id) if running => items.push(Item::ToolUse(id.clone())),
+                None if !running => items.push(Item::UnidentifiedTool),
+                _ => {}
             }
         });
     })?;
@@ -499,11 +504,11 @@ impl Batch {
             (session_max_seq(&sp, session)?, Vec::new())
         };
 
-        let has_assistant = self
+        let has_message = self
             .items
             .iter()
-            .any(|item| matches!(item, Item::Assistant(_)));
-        let mut pending = if has_assistant {
+            .any(|item| matches!(item, Item::Message(_)));
+        let mut pending = if has_message {
             latest_assistant(&sp, session, true)?
         } else {
             None
@@ -535,10 +540,24 @@ impl Batch {
                         }
                     }
                 }
-                Item::Assistant(message) => {
+                // Its hooks ran before this line was written, so later
+                // messages belong after every tool recorded so far.
+                Item::UnidentifiedTool => {
+                    placed = sp.query_row(
+                        "SELECT MAX(?2, COALESCE(MAX(seq), 0)) FROM entries
+                         WHERE session_ref = ?1 AND kind = 'tool'",
+                        params![session, placed],
+                        |r| r.get(0),
+                    )?;
+                }
+                Item::Message(message) => {
                     let Some(entry) = &message.entry else {
                         continue;
                     };
+                    if entry.kind == HistoryEntryKind::User {
+                        // A reply never adopts a Stop from before this prompt.
+                        pending = None;
+                    }
                     if let Some((seq, _)) = pending.as_ref().filter(|(_, text)| {
                         entry
                             .text

@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use agent_hooks_protocol::{stable_hash, Capture};
+use agent_hooks_protocol::{stable_hash, Capture, HistoryEntryKind};
 
 use crate::error::AdapterError;
 
@@ -33,6 +33,9 @@ pub struct ImportProgress {
 
 /// Parse a bounded slice of complete JSONL rows. The native session id
 /// comes from the hook, so a resumed read never needs an unbounded header.
+/// Emit user messages only when the harness's prompt hook reports the same
+/// `native_message_id`; otherwise every prompt is stored twice. A tool result
+/// without a `tool_call_id` stands for tools the hooks already recorded.
 pub type FollowParser = fn(&Path, &str, u64, &[u8], &mut dyn FnMut(Capture));
 
 pub fn follow_parser(adapter_id: &str) -> Option<FollowParser> {
@@ -41,6 +44,15 @@ pub fn follow_parser(adapter_id: &str) -> Option<FollowParser> {
 
 pub fn supports_follow(adapter_id: &str) -> bool {
     follow_parser(adapter_id).is_some()
+}
+
+/// For follow parsers of harnesses whose prompt hook already stores every
+/// user message under a key the transcript cannot reproduce.
+pub(crate) fn is_user_message(capture: &Capture) -> bool {
+    capture
+        .entry
+        .as_ref()
+        .is_some_and(|entry| entry.kind == HistoryEntryKind::User)
 }
 
 /// Keep absolute byte positions for the same delivery ids as backfill.

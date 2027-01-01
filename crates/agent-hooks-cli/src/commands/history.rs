@@ -11,7 +11,8 @@ use agent_hooks_adapters::{
 };
 use agent_hooks_history::{
     init_store, resolve_history_dir, BackfillFile, FollowQuery, HistoryError, HistoryReader,
-    HistoryWriter, MessageSearchQuery, MessagesQuery, RecordOutcome, SessionsQuery,
+    HistoryWriter, MessageSearchQuery, MessagesQuery, NumericToolOutput, RecordOutcome,
+    SessionsQuery,
 };
 use agent_hooks_protocol::{
     HistorySearchPage, HistorySessionKey, HISTORY_API_VERSION, LOCAL_ORIGIN,
@@ -23,7 +24,7 @@ use std::time::SystemTime;
 
 use crate::cli::{
     HistoryArgs, HistoryBackfillArgs, HistoryCommand, HistoryFollowArgs, HistoryImportArgs,
-    HistoryKindArg,
+    HistoryKindArg, HistoryRepairArgs,
 };
 
 /// Shown by `history init`: capture is prospective, indefinite, unfiltered by
@@ -77,6 +78,7 @@ pub fn run(args: HistoryArgs) -> anyhow::Result<()> {
         HistoryCommand::Search(a) => search(a.history_dir.as_deref(), a.query, a.limit),
         HistoryCommand::Status(a) => status(a.history_dir.as_deref()),
         HistoryCommand::Backfill(a) => backfill(a),
+        HistoryCommand::Repair(a) => repair(a),
         HistoryCommand::Import(a) => import(a),
     };
     match result {
@@ -238,10 +240,7 @@ fn backfill(args: HistoryBackfillArgs) -> Result<String, HistoryError> {
             .ok_or_else(|| HistoryError::InvalidArgument(format!("unknown harness: {id}")))?],
         None => AdapterRegistry::all(),
     };
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| HistoryError::InvalidArgument("no home directory".into()))?;
+    let home = home_dir()?;
     let mut writer = HistoryWriter::open(&resolve_history_dir(args.history_dir.as_deref()))?;
     // Bulk import: wait for a competing hook shim rather than fail.
     writer.set_busy_timeout(std::time::Duration::from_secs(5))?;
@@ -254,6 +253,124 @@ fn backfill(args: HistoryBackfillArgs) -> Result<String, HistoryError> {
         api_version: HISTORY_API_VERSION,
         harnesses,
     })
+}
+
+fn home_dir() -> Result<PathBuf, HistoryError> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| HistoryError::InvalidArgument("no home directory".into()))
+}
+
+/// Per-harness result of `history repair`.
+#[derive(Serialize, Default)]
+struct RepairReport {
+    harness: String,
+    /// Tool outputs that are only a number.
+    suspect: u64,
+    /// Replaced by what the tool printed.
+    restored: u64,
+    /// Removed, as the tool printed nothing (or only an image).
+    cleared: u64,
+    /// Left alone: the tool did print that number.
+    correct: u64,
+    /// Left alone: no transcript has the call any more.
+    not_found: u64,
+}
+
+#[derive(Serialize)]
+struct RepairOutput {
+    api_version: u32,
+    dry_run: bool,
+    harnesses: Vec<RepairReport>,
+}
+
+/// Entries rewritten per transaction, so hooks never wait long for the writer lock.
+const REPAIR_BATCH: usize = 200;
+
+fn repair(args: HistoryRepairArgs) -> Result<String, HistoryError> {
+    let home = home_dir()?;
+    let mut writer = HistoryWriter::open(&resolve_history_dir(args.history_dir.as_deref()))?;
+    writer.set_busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut harnesses = Vec::new();
+    for adapter in AdapterRegistry::all() {
+        if let Some(importer) = adapter.transcript_importer() {
+            harnesses.extend(repair_harness(
+                &mut writer,
+                importer,
+                adapter.id(),
+                &home,
+                args.dry_run,
+            )?);
+        }
+    }
+    to_json(&RepairOutput {
+        api_version: HISTORY_API_VERSION,
+        dry_run: args.dry_run,
+        harnesses,
+    })
+}
+
+/// `None` for a harness whose importer cannot look up tool outputs.
+fn repair_harness(
+    writer: &mut HistoryWriter,
+    importer: &dyn TranscriptImporter,
+    harness: &str,
+    home: &Path,
+    dry_run: bool,
+) -> Result<Option<RepairReport>, HistoryError> {
+    if !importer.supports_tool_outputs() {
+        return Ok(None);
+    }
+    let mut wanted: HashMap<String, Vec<NumericToolOutput>> = HashMap::new();
+    let mut report = RepairReport {
+        harness: harness.to_string(),
+        ..Default::default()
+    };
+    for stored in writer.numeric_tool_outputs(LOCAL_ORIGIN, harness)? {
+        report.suspect += 1;
+        wanted
+            .entry(stored.tool_call_id.clone())
+            .or_default()
+            .push(stored);
+    }
+    if wanted.is_empty() {
+        return Ok(Some(report));
+    }
+    let mut write = |batch: &mut Vec<(NumericToolOutput, Option<String>)>| {
+        let batch = std::mem::take(batch);
+        if dry_run || batch.is_empty() {
+            return Ok(());
+        }
+        writer.replace_numeric_tool_outputs(&batch)
+    };
+    let mut batch = Vec::new();
+    let mut failure = None;
+    let supported = importer.tool_outputs(home, &mut |id, output| {
+        if failure.is_some() {
+            return;
+        }
+        for stored in wanted.remove(id).into_iter().flatten() {
+            match &output {
+                Some(text) if text.trim() == stored.output => {
+                    report.correct += 1;
+                    continue;
+                }
+                Some(_) => report.restored += 1,
+                None => report.cleared += 1,
+            }
+            batch.push((stored, output.clone()));
+        }
+        if batch.len() >= REPAIR_BATCH {
+            failure = write(&mut batch).err();
+        }
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    write(&mut batch)?;
+    report.not_found = wanted.values().map(|calls| calls.len() as u64).sum();
+    Ok(supported.then_some(report))
 }
 
 fn backfill_adapter(

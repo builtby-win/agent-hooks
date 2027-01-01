@@ -20,6 +20,7 @@ use crate::error::AdapterError;
 use crate::importer::{
     is_user_message, text_delivery_id, tool_delivery_id, ImportProgress, TranscriptImporter,
 };
+use crate::traits::tool_output_text;
 
 /// Same id the live hook events use, so rows merge.
 const HARNESS: &str = "claude-code";
@@ -63,6 +64,40 @@ impl TranscriptImporter for ClaudeCodeImporter {
                 });
             }
         })
+    }
+
+    fn supports_tool_outputs(&self) -> bool {
+        true
+    }
+
+    fn tool_outputs(&self, home: &Path, sink: &mut dyn FnMut(&str, Option<String>)) -> bool {
+        let mut files = Vec::new();
+        transcripts_under(&home.join(".claude").join("projects"), &mut files);
+        files.sort();
+        for path in files {
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+                // Most of a transcript is something else, and parsing all of it takes far longer.
+                if !std::str::from_utf8(&line).is_ok_and(|line| line.contains("\"tool_result\"")) {
+                    continue;
+                }
+                let Ok(row) = serde_json::from_slice::<Value>(&line) else {
+                    continue;
+                };
+                let parts = row.pointer("/message/content").and_then(Value::as_array);
+                for part in parts.into_iter().flatten() {
+                    if part.get("type").and_then(Value::as_str) != Some("tool_result") {
+                        continue;
+                    }
+                    if let Some(id) = part.get("tool_use_id").and_then(Value::as_str) {
+                        sink(id, tool_result(&row, part));
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn import_file(
@@ -217,7 +252,7 @@ fn map_line(
                 } else {
                     HistoryToolStatus::Completed
                 };
-                let output = tool_result_text(part.get("content"));
+                let output = tool_result(row, part);
                 sink(capture(
                     tool_delivery_id(id, "result"),
                     tool(id, tool_names.get(id).map(String::as_str), status, output),
@@ -227,6 +262,28 @@ fn map_line(
         }
     }
     true
+}
+
+/// The output of the `tool_result` block `part` in `row`. For a long one the block only holds a
+/// short preview; the row's own copy of the result has far more of it.
+fn tool_result(row: &Value, part: &Value) -> Option<String> {
+    row.get("toolUseResult")
+        .filter(|result| result.get("persistedOutputPath").is_some())
+        .and_then(tool_output_text)
+        .or_else(|| tool_result_text(part.get("content")))
+}
+
+/// Transcripts of a project folder's sessions and, in a folder per session, of their subagents.
+fn transcripts_under(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // Not `path.is_dir()`: a link could lead back up.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            transcripts_under(&path, files);
+        } else if path.extension().is_some_and(|e| e == "jsonl") {
+            files.push(path);
+        }
+    }
 }
 
 /// A tool result is a string or an array of blocks; only text blocks carry

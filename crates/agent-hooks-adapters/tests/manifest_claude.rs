@@ -341,6 +341,63 @@ fn claude_entry_timeouts_match_harness_defaults() {
     }
 }
 
+/// `tool_response` as Claude Code 2.1.358 sends it, always with a `duration_ms` beside it.
+#[test]
+fn claude_structured_tool_response_is_stored_as_what_the_tool_printed() {
+    let adapter = manifest_adapter();
+    let output = |tool: &str, response: &str| {
+        let payload = format!(
+            r#"{{"session_id":"s","tool_name":"{tool}","tool_response":{response},"duration_ms":274}}"#
+        );
+        let event = adapter
+            .parse_event(&make_input("PostToolUse", &payload))
+            .expect("parse PostToolUse");
+        match event.lifecycle {
+            AgentLifecycle::PostToolUse { output_preview, .. } => output_preview,
+            other => panic!("expected PostToolUse, got {other:?}"),
+        }
+    };
+    let bash = |stdout: &str, stderr: &str| {
+        output(
+            "Bash",
+            &format!(
+                r#"{{"stdout":"{stdout}","stderr":"{stderr}","interrupted":false,"isImage":false,"noOutputExpected":false}}"#
+            ),
+        )
+    };
+    assert_eq!(bash("out", "").as_deref(), Some("out"));
+    assert_eq!(bash("out", "err").as_deref(), Some("out\nerr"));
+    assert_eq!(bash("", "err").as_deref(), Some("err"));
+    assert_eq!(bash("", ""), None);
+    assert_eq!(
+        output(
+            "Read",
+            r#"{"type":"text","file":{"filePath":"/a.txt","content":"alpha","numLines":1}}"#
+        )
+        .as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(
+        output(
+            "Read",
+            r#"{"type":"image","file":{"base64":"iVBOR","type":"image/png"}}"#
+        ),
+        None
+    );
+    assert_eq!(
+        output(
+            "Edit",
+            r#"{"filePath":"/a.txt","oldString":"a","newString":"b","originalFile":"a","structuredPatch":[]}"#
+        )
+        .as_deref(),
+        Some("/a.txt")
+    );
+    assert_eq!(
+        output("mcp__x__y", r#"[{"type":"text","text":"hi"}]"#).as_deref(),
+        Some(r#"[{"text":"hi","type":"text"}]"#)
+    );
+}
+
 #[test]
 fn claude_post_tool_use_tool_response_extraction() {
     // Docs: PostToolUse output arrives as `tool_response`; `duration_ms` is a

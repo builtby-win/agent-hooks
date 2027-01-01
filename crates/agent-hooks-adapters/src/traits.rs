@@ -451,6 +451,30 @@ pub fn extract_session_id(payload: &serde_json::Value, input: &RawHookInput) -> 
     None
 }
 
+/// A tool result as text. A shell result `{stdout, stderr, ..}` is what it printed, unless it also
+/// carries an exit code, which only the JSON keeps. An image has no text, and its base64 is not
+/// worth keeping. Anything else structured stays JSON.
+pub(crate) fn tool_output_text(value: &serde_json::Value) -> Option<String> {
+    let text = |key| value.get(key).and_then(serde_json::Value::as_str);
+    let has_exit_code = ["exit_code", "exitCode", "exit"]
+        .iter()
+        .any(|key| value.get(key).is_some());
+    if let (Some(stdout), Some(stderr), false) = (text("stdout"), text("stderr"), has_exit_code) {
+        let printed: Vec<&str> = [stdout, stderr]
+            .into_iter()
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        return (!printed.is_empty()).then(|| printed.join("\n"));
+    }
+    if text("type") == Some("image") {
+        return None;
+    }
+    Some(match value {
+        serde_json::Value::String(text) => text.clone(),
+        value => value.to_string(),
+    })
+}
+
 pub fn payload_value(payload: &serde_json::Value, keys: &[&str]) -> Option<serde_json::Value> {
     for key in keys {
         if let Some(v) = payload.get(*key) {

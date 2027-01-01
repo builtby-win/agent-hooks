@@ -13,7 +13,8 @@ use crate::manifest::{
 };
 use crate::traits::{
     extract_session_id, extract_string_field, normalize_event, parse_payload, payload_value,
-    resolve_event_name, HarnessAdapter, HookDefinition, HookEventTarget, HookLocation,
+    resolve_event_name, tool_output_text, HarnessAdapter, HookDefinition, HookEventTarget,
+    HookLocation,
 };
 
 // ---------------------------------------------------------------------------
@@ -510,6 +511,23 @@ fn extract_value_via_sources(
         }
     }
     None
+}
+
+/// What the tool printed, from the first source that has anything. Trying every source for a
+/// string before any for an object would take a number further down the list (a duration, a flag)
+/// over the structured result in front of it.
+fn extract_tool_output(
+    payload: &serde_json::Value,
+    sources: &[ExtractionSource],
+) -> Option<String> {
+    let value = sources.iter().find_map(|source| {
+        let source = std::slice::from_ref(source);
+        extract_string_via_sources(payload, source)
+            .map(serde_json::Value::String)
+            .or_else(|| extract_value_via_sources(payload, source))
+            .filter(|value| value.as_str() != Some(""))
+    })?;
+    tool_output_text(&value)
 }
 /// Clean one raw cwd candidate: trim, strip `file://`, expand `~`, reject
 /// empties and harness-internal config dirs declared in `ignore_patterns`
@@ -1866,16 +1884,7 @@ impl DeclarativeAdapter {
                 // branch per harness.
                 let tool_name = extract_string_via_sources(payload, &tool_name_sources)
                     .unwrap_or_else(|| "unknown".to_string());
-                let output = extract_string_via_sources(payload, &tool_output_sources);
-                let output_preview = output.or_else(|| {
-                    extract_value_via_sources(payload, &tool_output_sources).map(|v| {
-                        if let Some(s) = v.as_str() {
-                            s.to_string()
-                        } else {
-                            v.to_string()
-                        }
-                    })
-                });
+                let output_preview = extract_tool_output(payload, &tool_output_sources);
                 Ok(AgentLifecycle::PostToolUse {
                     tool_name,
                     output_preview,

@@ -362,6 +362,7 @@ agent-hooks history messages --session ID [--harness H] [--origin O] [--after CU
 agent-hooks history follow --session ID [--harness H] [--origin O] [--wait-ms N] [--history-dir DIR]
 agent-hooks history status
 agent-hooks history backfill [--harness H] [--since DATE] [--rescan] [--history-dir DIR]
+agent-hooks history repair [--dry-run] [--history-dir DIR]
 ```
 
 Default directory: `$AGENT_HOOKS_HISTORY_DIR`, else `~/.agent-hooks/history` (`history.sqlite3`, mode 0700/0600 on Unix).
@@ -384,6 +385,8 @@ Default directory: `$AGENT_HOOKS_HISTORY_DIR`, else `~/.agent-hooks/history` (`h
 ### Backfilling past conversations (optional, per adapter)
 
 `agent-hooks history backfill` imports transcripts the harness already wrote, for adapters that ship a *transcript importer* (today: `claude-code`, from `~/.claude/projects/*/*.jsonl`). Adapters without one are listed as `"status": "no importer"` — that is not an error. Progress is kept per file (`backfill_files`, created lazily; the schema version stays 2): unchanged files are skipped, append-only growth resumes at the saved byte offset, and a shrunken or rewritten file restarts from 0. Re-imports are idempotent; `--rescan` forces a full re-read, `--since` limits files by modification time. **Backfill only fills what is missing:** it imports sessions absent from the store, plus sessions that were themselves backfilled (so a growing transcript keeps appending). A session that live hooks already captured (any stored delivery id without the `backfill:` prefix) is left alone entirely, for every source including scripts and `history import`; the report counts those as `live_sessions_skipped` (not `duplicate`/`skipped`). Some live messages lack native IDs and could be duplicated on re-import.
+
+`agent-hooks history repair` fixes Claude Code tool outputs that versions up to 0.20.8 stored as a bare number: how long the tool took (`duration_ms`) instead of what it printed. It looks each such call up in the transcripts under `~/.claude/projects`, subagents included, and replaces only the output, also in sessions that live hooks captured. The report counts outputs `restored`, `cleared` (the tool printed nothing), `correct` (it did print that number) and `not_found` (Claude Code has since deleted the transcript). `--dry-run` only reports.
 
 To give an adapter an importer, implement `agent_hooks_adapters::TranscriptImporter` (`discover` lists transcript files; `import_file` streams one file from a byte offset, calling the sink with one `Capture` per observation, and returns the new offset) and return it from `HarnessAdapter::transcript_importer` — for builtin manifest adapters, add one arm to `importer::builtin` keyed by the adapter id. Delivery ids must be deterministic and unique per observation, not per line: use `text_delivery_id(path, line_pos, part_idx, kind)` and `tool_delivery_id(tool_call_id, "running" | "result")`, and take `native_message_id` / `tool_call_id` from the transcript so rows merge with live capture. See `crates/agent-hooks-adapters/src/importers/claude_code.rs`.
 
